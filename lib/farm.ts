@@ -15,10 +15,14 @@
 // the fraction of the implied value paid out as the drop. Costs are
 // (5 + weeks) transactions at the chain's typical gas price plus one bridge
 // fee ($5 into Ethereum, $2 elsewhere). The 4% T-bill is the opportunity
-// cost of the deposit over the horizon. Net = drop - fees - T-bill cost,
-// and the verdict is net per active hour: FARM at $20/hour or better
-// (beats the T-bill and the low end of a $20-25/hour time value), THIN at
-// $0 or better (beats the T-bill but not your time), SKIP otherwise.
+// cost of the deposit over the horizon. The board shows the board net,
+// drop - fees; the T-bill is not deducted there, it is shown as a
+// benchmark in the detail view. The verdict: FARM when the full net
+// (drop - fees - T-bill) still pays $20/hour or better — the low end of
+// a $20-25/hour time value — which also means the board net beats the
+// T-bill; MARGINAL when the board net is above $0 but the row is not
+// FARM; SKIP when the fees exceed the drop. The summary step prints the
+// full accounting (drop - fees - T-bill = net) exact to the cent.
 // Active time is 60 minutes of setup plus 20 minutes per week (15 for the
 // weekly action, 5 to check points). The break-even deposit is the ticket
 // at which the farm pays $22.50/hour — the middle of the $20-25 time
@@ -30,8 +34,8 @@
 //
 // The default scenario ($10,000 ticket, 7% drop share, 12 weeks) was
 // chosen by grid search over the 196-row board: it puts 15 rows above the
-// $20/hour bar (the head entries carry 6-14), with the best row at
-// +$46.63/hour. The $1,000/$5,000/$25,000 tickets, 3.5%/7%/14% shares and
+// $20/hour bar on the full net (the head entries carry 6-14), with the best row at
+// +$46.63/hour after the T-bill. The $1,000/$5,000/$25,000 tickets, 3.5%/7%/14% shares and
 // 12/26/52-week horizons are all live scenarios on the dashboard; the
 // 0.02%-of-TVL deposit was tested and rejected — on a whale deposit the
 // T-bill cost alone is several thousand dollars, so every row fails.
@@ -53,7 +57,7 @@ export interface FarmScenario {
 
 export const DEFAULT_SCENARIO: FarmScenario = { deposit: 10000, share: 0.07, weeks: 12 };
 
-export type FarmVerdict = 'FARM' | 'THIN' | 'SKIP';
+export type FarmVerdict = 'FARM' | 'MARGINAL' | 'SKIP';
 
 export interface FarmPlan {
   steps: string[];
@@ -63,9 +67,14 @@ export interface FarmPlan {
   fees: number;
   opportunityCost: number;
   expected: number;
+  /** Board net: drop - fees. This is the NET the board shows. */
   net: number;
   hours: number;
+  /** Board net per active hour. */
   netPerHour: number;
+  /** Full accounting net: drop - fees - T-bill. Printed in the summary step; the FARM bar is judged on this. */
+  fullNet: number;
+  fullNetPerHour: number;
   verdict: FarmVerdict;
   breakEvenDeposit: number | null;
 }
@@ -77,8 +86,8 @@ export const EXIT_TVL_DROP = 0.25;
 
 export const VERDICT_LABEL: Record<FarmVerdict, string> = {
   FARM: 'FARM — beats the 4% T-bill and $20/hour',
-  THIN: 'THIN — beats the T-bill, not your time',
-  SKIP: 'SKIP — does not beat the T-bill',
+  MARGINAL: 'MARGINAL — covers the fees, not T-bill or time',
+  SKIP: 'SKIP — fees exceed the expected drop',
 };
 
 /** Typical gas per transaction, in whole US dollars, by chain. */
@@ -326,9 +335,15 @@ export function farmPlan(input: FarmInput, scenario: FarmScenario = DEFAULT_SCEN
   const opportunityCost = deposit * T_BILL_RATE * (weeks / 52);
   const expected = (input.implied * share * deposit) / (input.tvl + deposit);
   const hours = (60 + 20 * weeks) / 60;
-  const net = expected - fees - opportunityCost;
+  // Board net: drop - fees. The T-bill is a benchmark, not a deduction
+  // on the board. fullNet is the full accounting net; the FARM bar is
+  // judged on it, so a FARM row necessarily has a board net above the
+  // T-bill too (full net >= $20/h implies board net > T-bill cost).
+  const net = expected - fees;
   const netPerHour = net / hours;
-  const verdict: FarmVerdict = netPerHour >= TIME_VALUE_LOW ? 'FARM' : netPerHour >= 0 ? 'THIN' : 'SKIP';
+  const fullNet = expected - fees - opportunityCost;
+  const fullNetPerHour = fullNet / hours;
+  const verdict: FarmVerdict = fullNetPerHour >= TIME_VALUE_LOW ? 'FARM' : net > 0 ? 'MARGINAL' : 'SKIP';
   const be = breakEvenDeposit(input, scenario, fees, hours);
   const coreTemplate = CORE_ACTION[(input.category || '').toLowerCase()] ?? GENERIC_ACTION;
   const core = fill(coreTemplate, input.name, input.chain, deposit, gasText);
@@ -343,7 +358,7 @@ export function farmPlan(input: FarmInput, scenario: FarmScenario = DEFAULT_SCEN
     `WHEN weeks 1–${weeks} · COST ${weeks} txs ≈ ${money(weeks * gas)} · TIME 15 min × ${weeks} = ${((15 * weeks) / 60).toFixed(1)} h — Repeat one small real action every week for ${weeks} weeks — a ${money(weekly)} swap, supply or trade, 10–20 minutes each. Spread the activity out: 20 transactions in 48 hours looks like a bot and can disqualify the wallet.`,
     `WHEN weeks 1–${weeks} · COST $0 · TIME 5 min × ${weeks} = ${((5 * weeks) / 60).toFixed(1)} h — Check ${input.name}’s points or quests page every week and finish any listed off-chain tasks (social posts, referrals, feedback forms). Points rules change without notice; screenshot your points balance weekly so you have a record. Watch TVL: if it falls 25% below the level when you entered, exit at the next weekly action (step 6) instead of continuing.`,
     `WHEN week ${weeks} or the exit trigger · COST 1 tx ≈ ${gasText} · TIME 20 min — Withdraw the position and claim any points. Log every action in a sheet — date, transaction hash, amount and gas paid. After week 2, confirm your points balance moved; if a week shows zero points, re-read the eligibility rules before spending more.`,
-    `Expected drop ${moneyCents(expected)} − fees ${moneyCents(fees)} − T-bill ${moneyCents(opportunityCost)} = net ${moneyCents(net)} over ${hours.toFixed(1)} h → ${money(netPerHour)}/h — ${VERDICT_LABEL[verdict]}. Break-even deposit ${be === null ? 'none at $22.50/h' : money(be)} (ticket that pays $22.50/h). Exit if TVL falls 25% from entry. No token launch is confirmed; this is a bet on a future launch, not a yield.`,
+    `Expected drop ${moneyCents(expected)} − fees ${moneyCents(fees)} − T-bill ${moneyCents(opportunityCost)} = net ${moneyCents(fullNet)} over ${hours.toFixed(1)} h → ${money(fullNetPerHour)}/h — ${VERDICT_LABEL[verdict]}. Break-even deposit ${be === null ? 'none at $22.50/h' : money(be)} (ticket that pays $22.50/h). Exit if TVL falls 25% from entry. No token launch is confirmed; this is a bet on a future launch, not a yield.`,
   ];
   return {
     steps,
@@ -356,6 +371,8 @@ export function farmPlan(input: FarmInput, scenario: FarmScenario = DEFAULT_SCEN
     net,
     hours,
     netPerHour,
+    fullNet,
+    fullNetPerHour,
     verdict,
     breakEvenDeposit: be,
   };

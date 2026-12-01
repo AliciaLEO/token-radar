@@ -5,12 +5,14 @@
 // share, 12 weeks. Drop = implied * share * deposit / (TVL + deposit);
 // costs are (5 + weeks) transactions at the chain's typical gas price
 // plus one bridge fee ($5 into Ethereum, $2 elsewhere); the 4% T-bill
-// is the opportunity cost of the deposit. Net per active hour: FARM
-// at $20/h or better, THIN at $0 or better, SKIP otherwise. Active
-// time is 60 minutes of setup plus 20 minutes per week. Break-even
-// deposit is the ticket that pays $22.50/h, by bisection; rows whose
-// best net per hour is below $22.50 have none. Exit if TVL falls 25%
-// from entry.
+// is the opportunity cost of the deposit. Board net = drop - fees;
+// the T-bill is a benchmark, not a board deduction. Verdict: FARM
+// when the full net (drop - fees - T-bill) pays $20/h or better,
+// MARGINAL when the board net is above $0, SKIP when fees exceed
+// the drop. Active time is 60 minutes of setup plus 20 minutes per
+// week. Break-even deposit is the ticket that pays $22.50/h, by
+// bisection; rows whose best net per hour is below $22.50 have none.
+// Exit if TVL falls 25% from entry.
 (function () {
   'use strict';
 
@@ -49,8 +51,8 @@
   var DEFAULT_SCENARIO = { deposit: 10000, share: 0.07, weeks: 12 };
   var VERDICT_LABEL = {
     FARM: 'FARM — beats the 4% T-bill and $20/hour',
-    THIN: 'THIN — beats the T-bill, not your time',
-    SKIP: 'SKIP — does not beat the T-bill'
+    MARGINAL: 'MARGINAL — covers the fees, not T-bill or time',
+    SKIP: 'SKIP — fees exceed the expected drop'
   };
 
   function gasPerTx(chain) {
@@ -147,9 +149,13 @@
     var opportunityCost = deposit * T_BILL_RATE * (weeks / 52);
     var expected = (input.implied * share * deposit) / (input.tvl + deposit);
     var hours = (60 + 20 * weeks) / 60;
-    var net = expected - fees - opportunityCost;
+    // Board net = drop - fees (T-bill is a benchmark, not a deduction).
+    // FARM is judged on the full net, so a FARM row beats the T-bill too.
+    var net = expected - fees;
     var netPerHour = net / hours;
-    var verdict = netPerHour >= TIME_VALUE_LOW ? 'FARM' : netPerHour >= 0 ? 'THIN' : 'SKIP';
+    var fullNet = expected - fees - opportunityCost;
+    var fullNetPerHour = fullNet / hours;
+    var verdict = fullNetPerHour >= TIME_VALUE_LOW ? 'FARM' : net > 0 ? 'MARGINAL' : 'SKIP';
     var be = breakEvenDeposit(input, scenario, fees, hours);
     var coreTemplate = CORE_ACTION[(input.category || '').toLowerCase()] || GENERIC_ACTION;
     var core = fill(coreTemplate, input.name, input.chain, deposit, gasText);
@@ -163,13 +169,14 @@
       'WHEN weeks 1–' + weeks + ' · COST ' + weeks + ' txs ≈ ' + money(weeks * gas) + ' · TIME 15 min × ' + weeks + ' = ' + ((15 * weeks) / 60).toFixed(1) + ' h — Repeat one small real action every week for ' + weeks + ' weeks — a ' + money(weekly) + ' swap, supply or trade, 10–20 minutes each. Spread the activity out: 20 transactions in 48 hours looks like a bot and can disqualify the wallet.',
       'WHEN weeks 1–' + weeks + ' · COST $0 · TIME 5 min × ' + weeks + ' = ' + ((5 * weeks) / 60).toFixed(1) + ' h — Check ' + input.name + '’s points or quests page every week and finish any listed off-chain tasks (social posts, referrals, feedback forms). Points rules change without notice; screenshot your points balance weekly so you have a record. Watch TVL: if it falls 25% below the level when you entered, exit at the next weekly action (step 6) instead of continuing.',
       'WHEN week ' + weeks + ' or the exit trigger · COST 1 tx ≈ ' + gasText + ' · TIME 20 min — Withdraw the position and claim any points. Log every action in a sheet — date, transaction hash, amount and gas paid. After week 2, confirm your points balance moved; if a week shows zero points, re-read the eligibility rules before spending more.',
-      'Expected drop ' + moneyCents(expected) + ' − fees ' + moneyCents(fees) + ' − T-bill ' + moneyCents(opportunityCost) + ' = net ' + moneyCents(net) + ' over ' + hours.toFixed(1) + ' h → ' + money(netPerHour) + '/h — ' + VERDICT_LABEL[verdict] + '. Break-even deposit ' + (be === null ? 'none at $22.50/h' : money(be)) + ' (ticket that pays $22.50/h). Exit if TVL falls 25% from entry. No token launch is confirmed; this is a bet on a future launch, not a yield.'
+      'Expected drop ' + moneyCents(expected) + ' − fees ' + moneyCents(fees) + ' − T-bill ' + moneyCents(opportunityCost) + ' = net ' + moneyCents(fullNet) + ' over ' + hours.toFixed(1) + ' h → ' + money(fullNetPerHour) + '/h — ' + VERDICT_LABEL[verdict] + '. Break-even deposit ' + (be === null ? 'none at $22.50/h' : money(be)) + ' (ticket that pays $22.50/h). Exit if TVL falls 25% from entry. No token launch is confirmed; this is a bet on a future launch, not a yield.'
     ];
     return {
       steps: steps, deposit: deposit, share: share, weeks: weeks,
       fees: fees, opportunityCost: opportunityCost, expected: expected,
-      net: net, hours: hours, netPerHour: netPerHour, verdict: verdict,
-      breakEvenDeposit: be
+      net: net, hours: hours, netPerHour: netPerHour,
+      fullNet: fullNet, fullNetPerHour: fullNetPerHour,
+      verdict: verdict, breakEvenDeposit: be
     };
   }
 

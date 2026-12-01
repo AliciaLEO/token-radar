@@ -1,35 +1,43 @@
-// Radar-3 value model for token-radar-01.
+// Radar-4 value model for token-radar-01.
 //
 // Implements work/model_spec.json exactly: a power-law value-if-launched
 // fitted on the 128 token protocols with a market cap, times a two-year
 // launch probability fitted on age and category, times a kinship term for
-// protocols whose slug shares a first token with sibling protocols.
+// protocols whose slug shares a first token with sibling protocols, times
+// a category token-share term (v3 C2: the one odds term that survived the
+// frozen keep rules -- LOO Brier 0.2064 -> 0.2054, WF 0.2495 -> 0.2285,
+// sign-hold 1.000 over 200 bootstrap resamples).
 // Everything is derived from the snapshot itself; no protocol name is
 // special-cased. The 18 off-list rows are the rankable protocols above
 // the floor that the watchlist leaves out (identified by cross-checking
 // the live DefiLlama registry on 2026-12-01, because the snapshot
 // carries no parent field); they carry a stated x0.5 parent discount.
 //
-//   value_if_launched = 1058.456 * TVL^0.5223
-//   p_launch = clamp(p2y(age) * adj[category] * exp(0.3355 * kinship), 0.05, 0.90)
+//   value_if_launched = 1570.073 * TVL^0.50
+//   p_launch = clamp(p2y(age) * adj[category] * exp(0.3355 * kinship) * exp(0.1842 * cat_share), 0.05, 0.90)
 //   kinship = log(1 + N), N = other snapshot protocols sharing the slug's first token
+//   cat_share = log((tok+1)/(n+2)), tok/n = token-having / total aged protocols in the category
 //   p2y(a) = (F(a+730) - F(a)) / (1 - F(a)), F(a) = 0.85 * (1 - exp(-a/730))
 //   implied = max(1, round(value_if_launched * p_launch))  (off-list rows x0.5 after)
 //
-// The scale 1058.456 is exp(a) of the log-log fit (a = 6.9646, b = 0.5223,
-// n = 128, R^2 = 0.194, leave-one-out median absolute log error 1.2243,
-// about x3.4; walk-forward 1.1512, about x3.16). Age comes only from the
+// The scale 1570.073 is exp(a) of the log-log fit with the slope fixed
+// at 0.50 (a = 7.3589, n = 128; the OLS slope 0.5223 was refit at 0.50
+// in v3 because the fixed slope wins walk-forward on both MALE
+// 1.1512 -> 1.1147 and mean, while leave-one-out MALE loses 0.0159
+// and mean wins significantly -- the split decision is disclosed on
+// the board; leave-one-out median absolute log error 1.2402, about
+// x3.46; walk-forward 1.1147, about x3.05). Age comes only from the
 // snapshot's as_of date (2026-11-14); age unknown uses p2y at the median
 // age, 677 days. Categories missing from the adjustment table use 1.0.
-// Row interval: low = implied x 0.294, high = implied x 3.40 (exp(+/- LOO
-// error); the 80% range is x0.087-x11.43 on the LOO error distribution,
-// and the walk-forward 80% coverage is 0.651, disclosed in the method).
+// Row interval: low = implied x 0.289, high = implied x 3.46 (exp(+/- LOO
+// error); the 80% range is x0.087-x11.57 on the LOO error distribution,
+// and the walk-forward 80% coverage is 0.791, disclosed in the method).
 // Confidence: high when the listing date is known and the category has at
 // least 15 dated protocols in the snapshot; low when the date is unknown
 // and the category has fewer than 5 dated protocols; medium otherwise.
-// Rank range: jackknife over the 128 fit protocols (refit the size curve
-// 128 times, one fit protocol dropped each time), [5th, 95th] percentile
-// of the 128 ranks, stored per row as rank_lo / rank_hi.
+// Rank range: 200 bootstrap resamples of the 128 fit protocols
+// (fixed-seed LCG, refit the size curve each time), [10th, 90th]
+// percentile of the 200 ranks, stored per row as rank_lo / rank_hi.
 
 import { farmPlan } from './farm.ts';
 
@@ -54,28 +62,29 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'radar-3';
-export const VALUE_SCALE = 1058.456;
-export const VALUE_EXPONENT = 0.5223;
+export const MODEL_VERSION = 'radar-4';
+export const VALUE_SCALE = 1570.073;
+export const VALUE_EXPONENT = 0.5;
 export const MEDIAN_AGE_DAYS = 677;
-export const INTERVAL_LOW = 0.294;
-export const INTERVAL_HIGH = 3.4;
-export const INTERVAL80_LOW = 0.087;
-export const INTERVAL80_HIGH = 11.43;
-export const LOO_MALE = 1.2243;
-export const WF_MALE = 1.1512;
+export const INTERVAL_LOW = 0.2893;
+export const INTERVAL_HIGH = 3.4565;
+export const INTERVAL80_LOW = 0.0865;
+export const INTERVAL80_HIGH = 11.5664;
+export const LOO_MALE = 1.2402;
+export const WF_MALE = 1.1147;
 export const KINSHIP_BETA = 0.3355;
+export const CAT_SHARE_BETA = 0.1842;
 export const OFF_LIST_DISCOUNT = 0.5;
 export const LIVE_ROWS = 24;
 
 /** Validation numbers the dashboard's evidence tables show (work/model_spec.json). */
 export const EVIDENCE = {
-  coverage_50_loo: 0.5,
+  coverage_50_loo: 0.508,
   coverage_80_loo: 0.797,
   coverage_50_wf: 0.512,
-  coverage_80_wf: 0.651,
-  brier_loo: 0.2067,
-  brier_wf: 0.2477,
+  coverage_80_wf: 0.791,
+  brier_loo: 0.2054,
+  brier_wf: 0.2285,
   brier_base_loo: 0.2139,
   brier_base_wf: 0.2497,
 };
@@ -176,11 +185,41 @@ function p2y(a: number): number {
   return (launchCdf(a + 730) - launchCdf(a)) / (1 - launchCdf(a));
 }
 
-export function launchProbability(age: number | null, category: string | null, kinship: number): number {
+export function launchProbability(age: number | null, category: string | null, kinship: number, catShare: number): number {
   const base = age === null || age === undefined ? p2y(MEDIAN_AGE_DAYS) : p2y(age);
   const adj = category !== null && category !== undefined ? (CATEGORY_ADJ[category] ?? 1.0) : 1.0;
-  const p = base * adj * Math.exp(KINSHIP_BETA * kinship);
+  const p = base * adj * Math.exp(KINSHIP_BETA * kinship) * Math.exp(CAT_SHARE_BETA * catShare);
   return p < 0.05 ? 0.05 : p > 0.9 ? 0.9 : p;
+}
+
+/**
+ * Category token share per protocol: log((tok+1)/(n+2)), where tok/n are
+ * the token-having / total protocols WITH A LISTING DATE in the category,
+ * counted from the snapshot only. The category adjustment (adj) is the
+ * same underlying rate shrunk toward 1.0 and clamped to [0.6, 1.6]; the
+ * log share restores the unshrunk category signal that the clamp and the
+ * pseudo-count suppress. Categories with no dated protocol default to
+ * log(0.5). v3 C2: beta +0.1842, the only odds term that survived the
+ * frozen keep rules (LOO Brier 0.2064 -> 0.2054, WF 0.2495 -> 0.2285,
+ * 200-resample sign-hold 1.000).
+ */
+export function catShareMap(protocols: SnapshotProtocol[]): Map<string, number> {
+  const stats = new Map<string, { tok: number; n: number }>();
+  for (const p of protocols) {
+    if (p.listed_at === null || p.listed_at === undefined) continue;
+    const key = p.category ?? '';
+    const s = stats.get(key) ?? { tok: 0, n: 0 };
+    s.n += 1;
+    if (!isPreToken(p)) s.tok += 1;
+    stats.set(key, s);
+  }
+  const out = new Map<string, number>();
+  for (const p of protocols) {
+    const key = p.category ?? '';
+    const s = stats.get(key);
+    out.set(p.slug, s === undefined ? Math.log(0.5) : Math.log((s.tok + 1) / (s.n + 2)));
+  }
+  return out;
 }
 
 /**
@@ -222,14 +261,14 @@ export function valueIfLaunched(tvl: number): number {
   return Math.max(1, Math.round(VALUE_SCALE * Math.pow(tvl, VALUE_EXPONENT)));
 }
 
-export function impliedValue(p: SnapshotProtocol, asOf: string, kinship: number): {
+export function impliedValue(p: SnapshotProtocol, asOf: string, kinship: number, catShare: number): {
   implied: number;
   valueIfLaunched: number;
   launchProbability: number;
   age: number | null;
 } {
   const age = ageDays(asOf, p.listed_at);
-  const prob = launchProbability(age, p.category, kinship);
+  const prob = launchProbability(age, p.category, kinship, catShare);
   const vLaunch = valueIfLaunched(p.tvl_usd);
   const implied = Math.max(1, Math.round(vLaunch * prob));
   return { implied, valueIfLaunched: vLaunch, launchProbability: prob, age };
@@ -278,7 +317,8 @@ export interface BoardRow {
   farm_hours: number;
   farm_net_per_hour_usd: number;
   farm_break_even_deposit_usd: number | null;
-  farm_verdict: 'FARM' | 'THIN' | 'SKIP';
+  farm_verdict: 'FARM' | 'MARGINAL' | 'SKIP';
+  cat_share: number;
 }
 
 export interface LiveRow {
@@ -339,6 +379,15 @@ export interface RadarData {
   priced: unknown[][];
 }
 
+/** Deterministic LCG (seed 20261201): the only randomness in the build, fully seeded, so two runs agree byte for byte. */
+function lcg(seed: number): () => number {
+  let s = seed >>> 0;
+  return () => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
 /** OLS log(mcap) ~ a + b*log(TVL) over the given fit rows. */
 function olsFit(rows: { tvl_usd: number; mcap_usd: number }[]): { a: number; b: number } {
   const n = rows.length;
@@ -375,14 +424,15 @@ export function exclusionReason(p: SnapshotProtocol): string | null {
  * floor plus the 18 off-list parent-linked rows, scored and sorted by
  * implied value descending, slug ascending on ties. A row's interval and
  * confidence come from the validation report; off-list rows carry the
- * stated x0.5 parent discount and are flagged. Rank ranges come from a
- * jackknife over the 128 fit protocols (refit the size curve 128 times,
- * one fit protocol dropped each time).
+ * stated x0.5 parent discount and are flagged. Rank ranges come from
+ * 200 bootstrap resamples of the 128 fit protocols (fixed-seed LCG),
+ * refitting the size curve each time.
  */
 export function buildBoard(snapshot: Snapshot): BoardRow[] {
   const watch = new Set(snapshot.watchlist);
   const floor = snapshot.floor_usd;
   const kinship = kinshipMap(snapshot.protocols);
+  const catShare = catShareMap(snapshot.protocols);
   const siblings = kinshipSiblingsMap(snapshot.protocols);
   const agedByCategory = new Map<string, number>();
   for (const p of snapshot.protocols) {
@@ -394,7 +444,7 @@ export function buildBoard(snapshot: Snapshot): BoardRow[] {
     (p) => isRankable(p) && (watch.has(p.slug) || p.tvl_usd < floor || OFF_LIST.has(p.slug)),
   );
   const scored = picked.map((p) => {
-    const v = impliedValue(p, snapshot.as_of, kinship.get(p.slug) ?? 0);
+    const v = impliedValue(p, snapshot.as_of, kinship.get(p.slug) ?? 0, catShare.get(p.slug) ?? Math.log(0.5));
     const offList = OFF_LIST.has(p.slug);
     const implied = offList ? Math.max(1, Math.round(v.implied * OFF_LIST_DISCOUNT)) : v.implied;
     const aged = p.category === null ? 0 : (agedByCategory.get(p.category) ?? 0);
@@ -407,11 +457,17 @@ export function buildBoard(snapshot: Snapshot): BoardRow[] {
     return a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0;
   });
 
-  // Jackknife rank ranges: refit the size curve once per fit protocol.
+  // Bootstrap rank ranges: 200 resamples of the fit protocols with
+  // replacement (fixed-seed LCG, so two runs agree byte for byte).
+  // Refit the size curve on each resample, recompute every board row's
+  // implied value and rank; rank_range = [10th, 90th] percentile of
+  // the 200 ranks.
   const fitRows = snapshot.protocols.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0);
   const ranksBySlug = new Map<string, number[]>();
-  for (let drop = 0; drop < fitRows.length; drop++) {
-    const train = fitRows.filter((_, i) => i !== drop);
+  const rand = lcg(20261201);
+  for (let rep = 0; rep < 200; rep++) {
+    const train = [];
+    for (let i = 0; i < fitRows.length; i++) train.push(fitRows[Math.floor(rand() * fitRows.length)]!);
     const { a, b } = olsFit(train);
     const re = scored
       .map((s) => {
@@ -429,8 +485,8 @@ export function buildBoard(snapshot: Snapshot): BoardRow[] {
   const rangeOf = (slug: string): [number, number] => {
     const arr = [...(ranksBySlug.get(slug) ?? [])].sort((a, b) => a - b);
     if (arr.length === 0) return [0, 0];
-    const lo = arr[Math.floor(0.05 * (arr.length - 1))]!;
-    const hi = arr[Math.floor(0.95 * (arr.length - 1))]!;
+    const lo = arr[Math.floor(0.1 * (arr.length - 1))]!;
+    const hi = arr[Math.floor(0.9 * (arr.length - 1))]!;
     return [lo, hi];
   };
 
@@ -473,6 +529,7 @@ export function buildBoard(snapshot: Snapshot): BoardRow[] {
       farm_net_per_hour_usd: Math.round(plan.netPerHour * 100) / 100,
       farm_break_even_deposit_usd: plan.breakEvenDeposit === null ? null : Math.round(plan.breakEvenDeposit * 100) / 100,
       farm_verdict: plan.verdict,
+      cat_share: catShare.get(s.p.slug) ?? Math.log(0.5),
     };
   });
 }
@@ -561,6 +618,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     r.farm_verdict,
     r.farm_net_per_hour_usd,
     r.kinship_siblings,
+    r.cat_share,
   ]);
   const liveRowsCompact: unknown[][] = live.map((l) => [l.slug, l.name, l.category, l.tvl_usd, l.mcap_usd, l.multiple]);
   // Every priced protocol, for the scatter plot and the nearest-peers
@@ -685,7 +743,7 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
  */
 export function dataScript(radar: RadarData): string {
   return (
-    '// RADAR rows: [slug, name, category, chains, tvl, change7d, ageDays, implied, low, high, pLaunch, confidence, watchlist, valueIfLaunched, rankLo, rankHi, offList, farmVerdict, farmNetPerHour, kinshipSiblings]\n' +
+    '// RADAR rows: [slug, name, category, chains, tvl, change7d, ageDays, implied, low, high, pLaunch, confidence, watchlist, valueIfLaunched, rankLo, rankHi, offList, farmVerdict, farmNetPerHour, kinshipSiblings, catShare]\n' +
     '// RADAR live: [slug, name, category, tvl, mcap, multiple]\n' +
     '// RADAR priced: [slug, name, category, tvl, mcap, multiple] (all 128 priced protocols, mcap desc)\n' +
     `window.RADAR = ${JSON.stringify(radar)};\n`
