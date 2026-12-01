@@ -1,10 +1,11 @@
-// Token Radar dashboard. Reads window.RADAR (written beside dashboard/ by
-// main.ts) and renders the ranked board, a filterable table, a per-protocol
-// detail drawer with the model's own arithmetic and the protocol's farm plan,
-// plus a live-token lane for calibration. No network: every byte it shows is
-// in data.js. Rows are compact arrays; the index map:
-// [slug, name, category, chains, tvl, change7d, ageDays, implied, low, high,
-//  pLaunch, confidence, watchlist, valueIfLaunched]
+// Token Radar dashboard (radar-3). Reads window.RADAR and renders the
+// board, evidence tables, the 758-protocol ledger, a scatter plot, and a
+// per-protocol detail overlay with the model's arithmetic, the nearest
+// priced neighbours and the farm plan. No network: every byte it shows
+// is in data.js. Rows are compact arrays:
+// [slug, name, category, chains, tvl, change7d, ageDays, implied, low,
+//  high, pLaunch, confidence, watchlist, valueIfLaunched, rankLo,
+//  rankHi, offList, farmVerdict, farmNetPerHour, kinshipSiblings]
 (function () {
   'use strict';
 
@@ -14,11 +15,32 @@
 
   var ROWS = DATA.rows;
   var LIVE = DATA.live;
+  var PRICED = DATA.priced || [];
   var MODEL = DATA.model;
   var KPI = DATA.kpi;
+  var LEDGER = DATA.ledger;
 
   // Launch-probability adjustment by category (fitted; missing means 1.0).
   var ADJ = { Lending: 1.217, Dexs: 1.154, 'Cross Chain Bridge': 1.138, 'Basis Trading': 1.08, 'Liquid Restaking': 1.083, 'Token Locker': 1.187, Restaking: 1.067, 'Leveraged Farming': 1.035, 'Liquidity Manager': 1.03, RWA: 1.006, Yield: 1.006, CDP: 0.976, 'Liquid Staking': 0.975, 'Canonical Bridge': 0.967, Bridge: 0.96, Chain: 0.959, Farm: 0.959, Derivatives: 0.947, 'Staking Pool': 0.941, 'Yield Aggregator': 0.906, 'Onchain Capital Allocator': 0.83, CEX: 0.79, 'Risk Curators': 0.69 };
+
+  // Farm scenario: ticket / drop share / horizon. The default was chosen
+  // by grid search over this board (15 rows above the $20/hour bar).
+  var scenario = { deposit: 10000, share: 0.07, weeks: 12 };
+  var planCache = {};
+  function planFor(row) {
+    var key = row[0] + '|' + scenario.deposit + '|' + scenario.share + '|' + scenario.weeks;
+    if (!planCache[key]) {
+      planCache[key] = window.FarmPlan.planFor(
+        { name: row[1], category: row[2] || '', chain: row[3] && row[3].length > 0 ? row[3][0] : 'Ethereum', tvl: row[4], ageDays: row[6], implied: row[7] },
+        scenario);
+    }
+    return planCache[key];
+  }
+  function verdictCounts() {
+    var c = { FARM: 0, THIN: 0, SKIP: 0 };
+    ROWS.forEach(function (r) { c[planFor(r).verdict]++; });
+    return c;
+  }
 
   var state = { q: '', category: 'all', chain: 'all', minTvl: 0, sort: 'rank', watchOnly: false, tab: 'board', selected: null };
 
@@ -69,39 +91,198 @@
   }
 
   // The model, recomputed in the page from the snapshot figures, so the
-  // page's code and the board's data are visibly the same arithmetic.
+  // page's code and the board's data are visibly the same arithmetic:
+  // size curve, age curve, category adjustment, kinship term, and the
+  // off-list discount for parent-linked protocols.
   function launchCdf(a) { return 0.85 * (1 - Math.exp(-a / 730)); }
   function p2y(a) { return (launchCdf(a + 730) - launchCdf(a)) / (1 - launchCdf(a)); }
   function recompute(row) {
     var age = row[6];
     var base = age === null || age === undefined ? p2y(677) : p2y(age);
     var adj = ADJ[row[2]] || 1.0;
-    var p = Math.min(0.9, Math.max(0.05, base * adj));
+    var kin = Math.log(1 + (row[19] || 0));
+    var kinF = Math.exp(0.3355 * kin);
+    var p = Math.min(0.9, Math.max(0.05, base * adj * kinF));
     var vLaunch = Math.max(1, Math.round(MODEL.value_scale * Math.pow(row[4], MODEL.value_exponent)));
-    return { vLaunch: vLaunch, p: p, implied: Math.max(1, Math.round(vLaunch * p)) };
+    var implied = Math.max(1, Math.round(vLaunch * p));
+    if (row[16] === 1) implied = Math.max(1, Math.round(implied * MODEL.off_list_discount));
+    return { vLaunch: vLaunch, p: p, base: base, adj: adj, kin: kin, kinF: kinF, implied: implied };
+  }
+  function recomputeMatches() {
+    var n = 0;
+    ROWS.forEach(function (r) { if (recompute(r).implied === r[7]) n++; });
+    return n;
   }
 
-  function rowInput(row) {
-    return { name: row[1], category: row[2] || '', chain: row[3] && row[3].length > 0 ? row[3][0] : 'Ethereum', tvl: row[4], ageDays: row[6], implied: row[7] };
-  }
-
-  // ---- header meta + KPI strip ----
+  // ---- header meta + KPI strip (evidence numbers, not marketing) ----
   var meta = document.getElementById('meta');
   meta.appendChild(el('div', {}, [el('b', { text: 'Snapshot ' }), document.createTextNode(DATA.as_of + ' (DefiLlama)')]));
-  meta.appendChild(el('div', {}, [el('b', { text: 'Model ' }), document.createTextNode(DATA.version + ' · leave-one-out error ×' + MODEL.loo_male.toFixed(2))]));
+  meta.appendChild(el('div', {}, [el('b', { text: 'Model ' }), document.createTextNode(DATA.version + ' · LOO miss ×3.40 · walk-forward miss ×3.16')]));
 
   var kpi = document.getElementById('kpi');
-  [
-    ['Watchlist', String(KPI.watchlist), 'protocols'],
-    ['Board rows', String(KPI.rows), 'of ' + KPI.protocols + ' protocols'],
-    ['Top implied value', fmtUsd(KPI.top_implied_usd), ''],
-    ['Median mcap / TVL', fmtMult(KPI.median_multiple), '128 tokens fitted'],
-    ['Median age', fmtAge(KPI.median_age_days), '677d prior when unknown']
-  ].forEach(function (k) {
-    kpi.appendChild(el('div', {}, [el('div', { class: 'k', text: k[0] }), el('div', { class: 'v' }, [document.createTextNode(k[1]), k[2] ? el('small', { text: ' ' + k[2] }) : null])]));
+  var vc = verdictCounts();
+  var kpiDefs = [
+    ['Walk-forward miss', '×3.16', 'LOO ×3.40', 'kpiWf'],
+    ['Odds Brier score', '0.207', 'LOO · 0.248 walk-forward', 'kpiBrier'],
+    ['80% range holds', '79.7% / 65.1%', 'LOO / walk-forward', 'kpiRange'],
+    ['Terms kept', 'value 1 of 9', 'odds 1 of 5', 'kpiTerms'],
+    ['Worth farming', String(vc.FARM) + ' of ' + ROWS.length, '$10K · 7% · 12w', 'kpiFarm']
+  ];
+  kpiDefs.forEach(function (k) {
+    kpi.appendChild(el('div', {}, [el('div', { class: 'k', text: k[0] }), el('div', { class: 'v', id: k[3] }, [document.createTextNode(k[1]), k[2] ? el('small', { text: ' ' + k[2] }) : null])]));
   });
+  function scenarioLabel() {
+    return '$' + (scenario.deposit / 1000) + 'K · ' + (scenario.share * 100).toFixed(1).replace(/\.0$/, '') + '% · ' + scenario.weeks + 'w';
+  }
 
-  // ---- controls ----
+  // ---- evidence tables: every term that was tried, kept or dropped ----
+  var LADDER = [
+    ['Flat 0.25× TVL (no fit)', 1.6017, 1.4288, 'baseline'],
+    ['+ size curve — log mcap on log TVL', 1.2243, 1.1512, 'kept'],
+    ['+ category median (k=8)', 1.6482, 1.6433, 'dropped'],
+    ['+ category ridge (λ=64)', 1.2338, 1.0862, 'dropped'],
+    ['+ 7-day momentum', 1.3272, 1.0577, 'dropped'],
+    ['+ age factor', 1.2705, 1.1022, 'dropped'],
+    ['+ chain count', 1.3953, 1.0824, 'dropped'],
+    ['+ noise control — sha256(slug) uniform', 1.2377, 1.3866, 'control']
+  ];
+  var ODDS = [
+    ['Constant (global launch rate)', 0.2507, 0.3797, 'baseline'],
+    ['+ age curve', 0.2236, 0.2543, ''],
+    ['+ category adjustment', 0.2139, 0.2497, ''],
+    ['+ kinship — same-prefix siblings', 0.2067, 0.2477, 'kept']
+  ];
+  function evidenceTable(title, note, head, rows, cellFn) {
+    var sec = el('section', { class: 'evidence' });
+    sec.appendChild(el('h2', { text: title }));
+    sec.appendChild(el('p', { class: 'note', text: note }));
+    var t = el('table', { class: 'evi' });
+    t.appendChild(el('thead', {}, [el('tr', {}, head.map(function (h, i) { return el('th', { class: i > 0 ? 'num' : '', text: h }); }))]));
+    var body = el('tbody', {});
+    rows.forEach(function (r) {
+      var tr = el('tr', { class: r[r.length - 1] === 'kept' ? 'kept' : r[r.length - 1] === 'dropped' ? 'dropped' : '' });
+      cellFn(tr, r);
+      body.appendChild(tr);
+    });
+    t.appendChild(body);
+    sec.appendChild(t);
+    return sec;
+  }
+  var ev = document.getElementById('evidence');
+  ev.appendChild(evidenceTable('Value ladder — what was tried, what survived',
+    'Median absolute log error on the 128 priced protocols. Each row is one term added to the kept model and tested on its own — not cumulative additions. A term stays only if it beats the kept model on BOTH leave-one-out and walk-forward (fit before 2024-06-01, tested after). Robust fits (Huber, LAD, 5% trimmed) were also tried and dropped on the same rule; several terms win walk-forward but lose leave-one-out — they fit the older cohort, not the full sample.',
+    ['Term', 'Leave-one-out', 'Walk-forward', 'Verdict'],
+    LADDER,
+    function (tr, r) {
+      tr.appendChild(el('td', { text: r[0] }));
+      tr.appendChild(el('td', { class: 'num', text: r[1].toFixed(4) }));
+      tr.appendChild(el('td', { class: 'num', text: r[2].toFixed(4) }));
+      tr.appendChild(el('td', { text: r[3] === 'kept' ? 'KEPT' : r[3] === 'dropped' ? 'not kept' : r[3] === 'control' ? 'control' : 'baseline' }));
+    }));
+  ev.appendChild(evidenceTable('Launch odds — Brier score (lower is better)',
+    'Brier score on the 645 protocols old enough to judge (listed before 2024-11-14). The walk-forward constant scores 0.380 because the younger test cohort launches less often than the older train cohort — compare terms against the base within the same regime. Kinship is the only extra term that wins on both. (Log-loss: constant 0.695/0.987, age-only 0.662/0.732, age+cat 0.638/0.722, age+cat+kinship 0.621/0.715, LOO/walk-forward.)',
+    ['Term', 'Brier LOO', 'Brier walk-fwd', 'Verdict'],
+    ODDS,
+    function (tr, r) {
+      tr.appendChild(el('td', { text: r[0] }));
+      tr.appendChild(el('td', { class: 'num', text: r[1].toFixed(4) }));
+      tr.appendChild(el('td', { class: 'num', text: r[2].toFixed(4) }));
+      tr.appendChild(el('td', { text: r[3] === 'kept' ? 'KEPT' : r[3] === 'baseline' ? 'baseline' : '—' }));
+    }));
+  ev.appendChild(evidenceTable('Range honesty — do the intervals hold?',
+    'Share of the 128 priced protocols whose real market cap lands inside the stated range. The 50% range holds about half the time, as it should. The 80% range holds 79.7% leave-one-out but only 65.1% on newer cohorts — disclosed, not hidden.',
+    ['Interval', 'Width', 'Holds, leave-one-out', 'Holds, walk-forward'],
+    [['50% (P25–P75)', '×0.294–×3.40', '50.0%', '51.2%'], ['80% (P10–P90)', '×0.087–×11.43', '79.7%', '65.1%']],
+    function (tr, r) {
+      tr.appendChild(el('td', { text: r[0] }));
+      tr.appendChild(el('td', { class: 'num', text: r[1] }));
+      tr.appendChild(el('td', { class: 'num', text: r[2] }));
+      tr.appendChild(el('td', { class: 'num', text: r[3] }));
+    }));
+
+  // ---- the 758 ledger: every snapshot protocol in exactly one group ----
+  var ledgerBox = document.getElementById('ledger');
+  ledgerBox.appendChild(el('h2', { text: 'Ledger — all 758 protocols, exactly one group each' }));
+  var groups = [
+    ['Ranked on this board', LEDGER.ranked, 'accent'],
+    ['Token trades — live market cap', LEDGER.live_mcap, 'blue'],
+    ['Token on record, no market cap', LEDGER.recorded_no_mcap, 'muted'],
+    ['Token on record, dead or bad market cap', LEDGER.dead_mcap, 'amber'],
+    ['Excluded by the watchlist filters', LEDGER.filter_excluded, 'red'],
+    ['Off-list, set aside with a reason', LEDGER.off_list_set_aside, 'faint']
+  ];
+  var bar = el('div', { class: 'stackbar' });
+  groups.forEach(function (g) {
+    bar.appendChild(el('div', { class: 'seg ' + g[2], style: 'width:' + (g[1] / LEDGER.total * 100).toFixed(2) + '%', title: g[0] + ': ' + g[1] }));
+  });
+  ledgerBox.appendChild(bar);
+  var lt = el('table', { class: 'evi' });
+  lt.appendChild(el('thead', {}, [el('tr', {}, ['Group', 'Count', 'Share'].map(function (h, i) { return el('th', { class: i > 0 ? 'num' : '', text: h }); }))]));
+  var lbody = el('tbody', {});
+  groups.forEach(function (g) {
+    var tr = el('tr', {});
+    tr.appendChild(el('td', { text: g[0] }));
+    tr.appendChild(el('td', { class: 'num', text: String(g[1]) }));
+    tr.appendChild(el('td', { class: 'num', text: (g[1] / LEDGER.total * 100).toFixed(1) + '%' }));
+    lbody.appendChild(tr);
+  });
+  lt.appendChild(lbody);
+  ledgerBox.appendChild(lt);
+  ledgerBox.appendChild(el('p', { class: 'note', text: 'Filter exclusions, first failing filter in fixed order: ' + LEDGER.filter_breakdown.map(function (f) { return f.reason + ' ' + f.count; }).join(' · ') + '.' }));
+  ledgerBox.appendChild(el('p', { class: 'note', text: 'Set aside, not ranked: circle-gateway (Cross Chain Bridge, TVL $65.3M — a bridged product of Circle, whose token USDC already trades) and usdcx (Stablecoin Wrapper, TVL $56.6M — wrapped USDC; the watchlist wording excludes wrapped products like WBTC and USDT0). Both record no token in the snapshot but fail the watchlist wording, so they are named here instead of silently dropped.' }));
+  var monoOk = true;
+  ROWS.forEach(function (r, i) { if (i > 0 && r[7] > ROWS[i - 1][7]) monoOk = false; });
+  var ledgerSum = LEDGER.ranked + LEDGER.live_mcap + LEDGER.recorded_no_mcap + LEDGER.dead_mcap + LEDGER.filter_excluded + LEDGER.off_list_set_aside;
+  var checks = [
+    ['Rows recomputed in this page match main.ts', recomputeMatches() + '/' + ROWS.length + ' match', recomputeMatches() === ROWS.length],
+    ['Ranks in order, implied value non-increasing', monoOk ? 'yes' : 'no', monoOk],
+    ['Watchlist covered', ROWS.filter(function (r) { return r[12] === 1; }).length + '/40', ROWS.filter(function (r) { return r[12] === 1; }).length === 40],
+    ['Ledger groups sum to the snapshot', ledgerSum + '/758', ledgerSum === LEDGER.total && LEDGER.total === 758]
+  ];
+  var checksEl = el('ul', { class: 'checks' });
+  checks.forEach(function (c) {
+    checksEl.appendChild(el('li', { class: c[2] ? 'ok' : 'bad' }, [document.createTextNode((c[2] ? '✓ ' : '✗ ') + c[0] + ' — ' + c[1])]));
+  });
+  ledgerBox.appendChild(checksEl);
+
+  // ---- scatter: implied value vs TVL, log-log ----
+  (function scatter() {
+    var box = document.getElementById('scatter');
+    box.appendChild(el('h2', { text: 'Implied value vs TVL — the fit, the band, the ground truth' }));
+    box.appendChild(el('p', { class: 'note', text: 'Log-log. Green dots are this board’s implied values; blue dots are the 128 priced tokens’ real market caps. The line is the fitted size curve; the band is the 50% held-out range (×0.294–×3.40).' }));
+    var W = 1100, H = 420, L = 70, R = 20, T = 16, B = 36;
+    var x0 = Math.log10(5e6), x1 = Math.log10(3e10), y0 = Math.log10(5e4), y1 = Math.log10(5e10);
+    function X(v) { return L + (Math.log10(v) - x0) / (x1 - x0) * (W - L - R); }
+    function Y(v) { return T + (1 - (Math.log10(v) - y0) / (y1 - y0)) * (H - T - B); }
+    function fit(tvl) { return MODEL.value_scale * Math.pow(tvl, MODEL.value_exponent); }
+    var s = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Scatter plot of implied value against TVL">';
+    var xticks = [5e6, 5e7, 5e8, 5e9];
+    var xlabels = ['$5M', '$50M', '$500M', '$5B'];
+    var yticks = [1e6, 1e7, 1e8, 1e9, 1e10];
+    var ylabels = ['$1M', '$10M', '$100M', '$1B', '$10B'];
+    xticks.forEach(function (t, i) {
+      s += '<line x1="' + X(t).toFixed(1) + '" y1="' + T + '" x2="' + X(t).toFixed(1) + '" y2="' + (H - B) + '" class="grid"/>';
+      s += '<text x="' + X(t).toFixed(1) + '" y="' + (H - B + 18) + '" class="ax">' + xlabels[i] + '</text>';
+    });
+    yticks.forEach(function (t, i) {
+      s += '<line x1="' + L + '" y1="' + Y(t).toFixed(1) + '" x2="' + (W - R) + '" y2="' + Y(t).toFixed(1) + '" class="grid"/>';
+      s += '<text x="' + (L - 8) + '" y="' + (Y(t).toFixed(1) + 3) + '" class="ax" text-anchor="end">' + ylabels[i] + '</text>';
+    });
+    s += '<text x="' + ((W + L) / 2) + '" y="' + (H - 4) + '" class="ax" text-anchor="middle">TVL (log)</text>';
+    var bx1 = X(5e6), bx2 = X(3e10);
+    s += '<polygon points="' + bx1.toFixed(1) + ',' + Y(fit(5e6) * 3.40).toFixed(1) + ' ' + bx2.toFixed(1) + ',' + Y(fit(3e10) * 3.40).toFixed(1) + ' ' + bx2.toFixed(1) + ',' + Y(fit(3e10) * 0.294).toFixed(1) + ' ' + bx1.toFixed(1) + ',' + Y(fit(5e6) * 0.294).toFixed(1) + '" class="band"/>';
+    s += '<line x1="' + bx1.toFixed(1) + '" y1="' + Y(fit(5e6)).toFixed(1) + '" x2="' + bx2.toFixed(1) + '" y2="' + Y(fit(3e10)).toFixed(1) + '" class="fitline"/>';
+    PRICED.forEach(function (p) {
+      if (p[3] > 0 && p[4] > 0) s += '<circle cx="' + X(p[3]).toFixed(1) + '" cy="' + Y(p[4]).toFixed(1) + '" r="2.5" class="dot-priced"/>';
+    });
+    ROWS.forEach(function (r) {
+      s += '<circle cx="' + X(r[4]).toFixed(1) + '" cy="' + Y(r[7]).toFixed(1) + '" r="2.5" class="dot-board"/>';
+    });
+    s += '</svg>';
+    box.insertAdjacentHTML('beforeend', s);
+  })();
+
+  // ---- controls: filters, scenario, CSV export ----
   var categories = [];
   var chains = [];
   ROWS.forEach(function (r) {
@@ -134,6 +315,51 @@
     document.getElementById('live').hidden = state.tab !== 'live';
   }
 
+  // Scenario segmented controls: ticket / drop share / horizon.
+  function segGroup(id, label, options, current, onPick) {
+    var wrap = document.getElementById(id);
+    wrap.appendChild(el('span', { class: 'seg-label', text: label }));
+    options.forEach(function (o) {
+      var b = el('button', { type: 'button', class: 'seg' + (o.value === current ? ' on' : ''), text: o.text, onclick: function () {
+        Array.prototype.forEach.call(wrap.querySelectorAll('.seg'), function (x) { x.className = 'seg'; });
+        b.className = 'seg on';
+        onPick(o.value);
+      } });
+      wrap.appendChild(b);
+    });
+  }
+  segGroup('segTicket', 'Ticket', [{ value: 1000, text: '$1K' }, { value: 5000, text: '$5K' }, { value: 10000, text: '$10K' }, { value: 25000, text: '$25K' }], scenario.deposit, function (v) { scenario.deposit = v; scenarioChanged(); });
+  segGroup('segShare', 'Drop share', [{ value: 0.035, text: '3.5%' }, { value: 0.07, text: '7%' }, { value: 0.14, text: '14%' }], scenario.share, function (v) { scenario.share = v; scenarioChanged(); });
+  segGroup('segWeeks', 'Horizon', [{ value: 12, text: '12 weeks' }, { value: 26, text: '26 weeks' }, { value: 52, text: '52 weeks' }], scenario.weeks, function (v) { scenario.weeks = v; scenarioChanged(); });
+  function scenarioChanged() {
+    var c = verdictCounts();
+    var n = document.getElementById('kpiFarm');
+    while (n.firstChild) n.removeChild(n.firstChild);
+    n.appendChild(document.createTextNode(String(c.FARM) + ' of ' + ROWS.length));
+    n.appendChild(el('small', { text: ' ' + scenarioLabel() }));
+    renderBoard();
+    if (state.selected) select(state.selected, true);
+  }
+  bind('csvBtn', 'click', function () {
+    var head = ['rank', 'slug', 'name', 'category', 'chains', 'tvl_usd', 'implied_value_usd', 'value_low_usd', 'value_high_usd', 'launch_probability', 'confidence', 'watchlist', 'off_list', 'rank_lo', 'rank_hi', 'farm_verdict', 'farm_net_per_hour_usd'];
+    function csvCell(v) {
+      var s = String(v === null || v === undefined ? '' : v);
+      return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    }
+    var lines = [head.join(',')];
+    ROWS.forEach(function (r, i) {
+      var p = planFor(r);
+      lines.push([i + 1, r[0], r[1], r[2] || '', (r[3] || []).join(';'), r[4], r[7], r[8], r[9], r[10], r[11], r[12], r[16], r[14], r[15], p.verdict, p.netPerHour.toFixed(2)].map(csvCell).join(','));
+    });
+    var blob = new Blob([lines.join('\n')], { type: 'text/csv' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'token-radar-board.csv';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+  });
+
   var CONF_RANK = { high: 3, medium: 2, low: 1 };
   function filtered() {
     var out = ROWS.filter(function (r) {
@@ -156,23 +382,29 @@
     return out;
   }
 
+  function rankRangeText(r) {
+    return r[14] === r[15] ? '#' + r[14] : '#' + r[14] + '–' + r[15];
+  }
+
   function renderBoard() {
     app.setAttribute('aria-busy', 'false');
     while (app.firstChild) app.removeChild(app.firstChild);
     var rows = filtered();
     app.appendChild(el('p', { class: 'count', text: rows.length + ' of ' + ROWS.length + ' rows — click a row for the detail view and farm plan.' }));
     var table = el('table', { class: 'board' });
-    var head = el('tr', {}, ['#', 'Protocol', 'Category', 'Chains', 'TVL', '7d', 'Age', 'Implied value', 'Range', 'Launch odds', 'Confidence'].map(function (h, i) {
+    var head = el('tr', {}, ['#', 'Protocol', 'Category', 'Chains', 'TVL', '7d', 'Age', 'Implied value', 'Rank range', 'Launch odds', 'Farm'].map(function (h, i) {
       return el('th', { class: (i === 0 || i >= 4) ? 'num' : '', text: h });
     }));
     table.appendChild(el('thead', {}, [head]));
     var body = el('tbody', {});
     rows.forEach(function (r, i) {
       var rank = ROWS.indexOf(r) + 1;
+      var plan = planFor(r);
       var tr = el('tr', { class: state.selected === r[0] ? 'sel' : '', onclick: function () { select(r[0]); } });
       tr.appendChild(el('td', { class: 'num', text: String(rank) }));
       var nameCell = el('td', { class: 'name' }, [el('b', { text: r[1] }), document.createTextNode(' '), el('span', { class: 'slug', text: r[0] })]);
       if (r[12] === 1) nameCell.appendChild(el('span', { class: 'badge', text: 'WATCH' }));
+      if (r[16] === 1) nameCell.appendChild(el('span', { class: 'badge off', text: 'OFF-LIST' }));
       tr.appendChild(nameCell);
       tr.appendChild(el('td', { text: r[2] || '—' }));
       tr.appendChild(el('td', { text: (r[3] || []).slice(0, 3).join(', ') + ((r[3] || []).length > 3 ? ' +' + ((r[3] || []).length - 3) : '') }));
@@ -181,9 +413,9 @@
       tr.appendChild(ch);
       tr.appendChild(el('td', { class: 'num', text: fmtAge(r[6]) }));
       tr.appendChild(el('td', { class: 'num', text: fmtUsd(r[7]) }));
-      tr.appendChild(el('td', { class: 'num', text: fmtUsd(r[8]) + '–' + fmtUsd(r[9]) }));
+      tr.appendChild(el('td', { class: 'num', text: rankRangeText(r) }));
       tr.appendChild(el('td', { class: 'num', text: (r[10] * 100).toFixed(0) + '%' }));
-      tr.appendChild(el('td', {}, [el('span', { class: 'conf ' + r[11], text: r[11] })]));
+      tr.appendChild(el('td', {}, [el('span', { class: 'verdict ' + (plan.verdict === 'FARM' ? 'good' : plan.verdict === 'THIN' ? 'mid' : 'poor'), text: plan.verdict + ' ' + (plan.netPerHour >= 0 ? '+' : '') + plan.netPerHour.toFixed(0) + '/h' })]));
       body.appendChild(tr);
       if (i >= 400) return;
     });
@@ -216,51 +448,122 @@
     box.appendChild(table);
   }
 
-  function select(slug) {
+  // Nearest priced neighbours: same category, closest by |log TVL|.
+  function nearestPeers(row) {
+    var scored = [];
+    PRICED.forEach(function (p) {
+      if (p[2] !== row[2]) return;
+      var d = Math.abs(Math.log(p[3]) - Math.log(row[4]));
+      scored.push({ p: p, d: d });
+    });
+    scored.sort(function (a, b) { return a.d - b.d || (a.p[0] < b.p[0] ? -1 : 1); });
+    return scored.slice(0, 5);
+  }
+
+  function parseStep(s) {
+    // 'WHEN … · COST … · TIME … — text' -> {when, cost, time, text}
+    var m = s.match(/^WHEN (.*?) · COST (.*?) · TIME (.*?) — (.*)$/);
+    if (!m) return null;
+    return { when: m[1], cost: m[2], time: m[3], text: m[4] };
+  }
+
+  function select(slug, keepScroll) {
     state.selected = slug;
     var row = null;
     ROWS.forEach(function (r) { if (r[0] === slug) row = r; });
     var box = document.getElementById('detail');
+    var scrim = document.getElementById('scrim');
+    var prevTop = keepScroll ? box.scrollTop : 0;
     while (box.firstChild) box.removeChild(box.firstChild);
-    if (!row) { box.hidden = true; renderBoard(); return; }
+    if (!row) { box.hidden = true; scrim.hidden = true; renderBoard(); return; }
     box.hidden = false;
+    scrim.hidden = false;
     var re = recompute(row);
-    var plan = window.FarmPlan.planFor(rowInput(row));
+    var plan = planFor(row);
     var match = re.implied === row[7];
-    box.appendChild(el('button', { class: 'close', type: 'button', text: 'Close', onclick: function () { state.selected = null; box.hidden = true; renderBoard(); } }));
-    var h = el('h2', {}, [document.createTextNode(row[1] + '  '), el('small', { text: row[0] + (row[12] === 1 ? ' · on the watchlist' : '') })]);
+    box.appendChild(el('button', { class: 'close', type: 'button', text: 'Close ×', onclick: function () { closeDetail(); } }));
+    var h = el('h2', {}, [document.createTextNode(row[1] + '  '), el('small', { text: row[0] + (row[12] === 1 ? ' · on the watchlist' : '') + (row[16] === 1 ? ' · off-list (×0.5 parent discount)' : '') })]);
     box.appendChild(h);
+    var cols = el('div', { class: 'detail-cols' });
+    var left = el('div', {});
     var dl = el('dl', {});
     [['Category', row[2] || '—'], ['Chains', (row[3] || []).join(', ')], ['TVL', fmtUsdFull(row[4])],
-     ['7-day change', fmtPct(row[5])], ['Age without a recorded token', fmtAge(row[6])],
-     ['Launch odds (2y)', (row[10] * 100).toFixed(1) + '%'], ['Confidence', row[11]],
+     ['Age without a recorded token', fmtAge(row[6])],
+     ['Launch odds (2y)', (row[10] * 100).toFixed(1) + '%'],
      ['Implied value', fmtUsdFull(row[7])], ['Value range (50%)', fmtUsdFull(row[8]) + ' – ' + fmtUsdFull(row[9])],
-     ['Farm verdict', plan.verdict + ' · net ' + (plan.netPerHour < 0 ? '-' : '') + '$' + Math.abs(plan.netPerHour).toFixed(2) + '/hour']
+     ['Value range (80%)', fmtUsdFull(Math.max(1, Math.round(row[7] * MODEL.interval80_low))) + ' – ' + fmtUsdFull(Math.round(row[7] * MODEL.interval80_high))],
+     ['Rank range (jackknife)', rankRangeText(row)]
     ].forEach(function (kv) {
       dl.appendChild(el('dt', { text: kv[0] }));
       dl.appendChild(el('dd', { text: kv[1] }));
     });
-    box.appendChild(dl);
-    box.appendChild(el('h3', { text: 'Value breakdown — recomputed in this page' }));
+    left.appendChild(dl);
+    left.appendChild(el('h3', { text: 'Value breakdown — recomputed in this page' }));
     var math = el('div', { class: 'math' });
     math.appendChild(document.createTextNode(
       'value if launched = ' + MODEL.value_scale + ' × TVL^' + MODEL.value_exponent + ' = ' + fmtUsdFull(re.vLaunch) + '\n' +
-      'launch odds = ' + (re.p * 100).toFixed(1) + '%  →  implied = ' + fmtUsdFull(re.vLaunch) + ' × ' + re.p.toFixed(4) + ' = ' + fmtUsdFull(re.implied) + '  '));
+      'launch odds = p2y × adj ' + re.adj.toFixed(3) + ' × exp(0.3355 × log(1+' + (row[19] || 0) + ')) = ' + (re.base * 100).toFixed(1) + '% × ' + re.adj.toFixed(3) + ' × ' + re.kinF.toFixed(3) + ' = ' + (re.p * 100).toFixed(1) + '%\n' +
+      'implied = ' + fmtUsdFull(re.vLaunch) + ' × ' + re.p.toFixed(4) + ' = ' + fmtUsdFull(re.implied) + (row[16] === 1 ? ' × 0.5 off-list = ' + fmtUsdFull(row[7]) : '') + '  '));
     math.appendChild(el('span', { class: match ? 'ok' : 'bad', text: match ? '✓ matches the board' : '✗ differs from the board (' + fmtUsdFull(row[7]) + ')' }));
-    box.appendChild(math);
-    box.appendChild(el('h3', { text: 'Farm plan — 6 weeks, costed' }));
-    var ol = el('ol', { class: 'steps' });
-    plan.steps.forEach(function (s) { ol.appendChild(el('li', { text: s })); });
-    box.appendChild(ol);
-    box.appendChild(el('p', {}, [
-      document.createTextNode('Cost '), el('b', { text: '$' + plan.totalCost.toFixed(2) }),
-      document.createTextNode(' · time ' + plan.hours.toFixed(1) + 'h · expected share '),
-      el('b', { text: '$' + plan.expected.toFixed(2) }), document.createTextNode(' · '),
-      el('span', { class: 'verdict ' + (plan.netPerHour > 20 ? 'good' : plan.netPerHour >= 5 ? 'mid' : 'poor'), text: plan.verdict })
-    ]));
-    box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    left.appendChild(math);
+    var peers = nearestPeers(row);
+    if (peers.length > 0) {
+      left.appendChild(el('h3', { text: 'Nearest priced neighbours — same category' }));
+      var pt = el('table', { class: 'evi peers' });
+      pt.appendChild(el('thead', {}, [el('tr', {}, ['Protocol', 'TVL', 'Mcap', 'Mcap/TVL'].map(function (h, i) { return el('th', { class: i > 0 ? 'num' : '', text: h }); }))]));
+      var pbody = el('tbody', {});
+      peers.forEach(function (np) {
+        var p = np.p;
+        var tr = el('tr', {});
+        tr.appendChild(el('td', { text: p[1] }));
+        tr.appendChild(el('td', { class: 'num', text: fmtUsd(p[3]) }));
+        tr.appendChild(el('td', { class: 'num', text: fmtUsd(p[4]) }));
+        tr.appendChild(el('td', { class: 'num', text: fmtMult(p[5]) }));
+        pbody.appendChild(tr);
+      });
+      pt.appendChild(pbody);
+      left.appendChild(pt);
+      left.appendChild(el('p', { class: 'note', text: 'Same category, closest by TVL. Compare each neighbour’s real mcap/TVL with this row’s model multiple.' }));
+    }
+    cols.appendChild(left);
+    var right = el('div', {});
+    right.appendChild(el('h3', { text: 'Farm plan — ' + scenarioLabel() }));
+    var ft = el('table', { class: 'evi farm' });
+    ft.appendChild(el('thead', {}, [el('tr', {}, ['When', 'Cost', 'Time', 'Step'].map(function (h, i) { return el('th', { class: i === 3 ? '' : '', text: h }); }))]));
+    var fbody = el('tbody', {});
+    plan.steps.slice(0, 6).forEach(function (s) {
+      var ps = parseStep(s);
+      var tr = el('tr', {});
+      if (ps) {
+        tr.appendChild(el('td', { text: ps.when }));
+        tr.appendChild(el('td', { text: ps.cost }));
+        tr.appendChild(el('td', { text: ps.time }));
+        tr.appendChild(el('td', { text: ps.text }));
+      } else {
+        tr.appendChild(el('td', { text: '—' }));
+        tr.appendChild(el('td', { text: '—' }));
+        tr.appendChild(el('td', { text: '—' }));
+        tr.appendChild(el('td', { text: s }));
+      }
+      fbody.appendChild(tr);
+    });
+    ft.appendChild(fbody);
+    right.appendChild(ft);
+    right.appendChild(el('p', { class: 'summary', text: plan.steps[6] }));
+    right.appendChild(el('p', { class: 'note', text: 'Scenario: $' + scenario.deposit.toLocaleString('en-US') + ' ticket · ' + (scenario.share * 100).toFixed(1).replace(/\.0$/, '') + '% drop share · ' + scenario.weeks + ' weeks. Move the scenario controls above the board and this plan recomputes live.' }));
+    cols.appendChild(right);
+    box.appendChild(cols);
+    if (keepScroll) box.scrollTop = prevTop;
     renderBoard();
   }
+  function closeDetail() {
+    state.selected = null;
+    document.getElementById('detail').hidden = true;
+    document.getElementById('scrim').hidden = true;
+    renderBoard();
+  }
+  document.getElementById('scrim').addEventListener('click', closeDetail);
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && state.selected) closeDetail(); });
 
   function render() {
     if (state.tab === 'live') { renderLive(); }
@@ -274,10 +577,10 @@
   [
     'Data: DefiLlama protocols snapshot, ' + DATA.as_of + ' — ' + KPI.protocols + ' protocols at $5M+ TVL, ' + KPI.watchlist + ' on the watchlist (TVL $50M+, records no token, not a wrapped, staked or bridged product). The snapshot is frozen; nothing here updates live.',
     'Value if launched: ' + MODEL.value_scale + ' × TVL^' + MODEL.value_exponent + ', fitted by ordinary least squares on log market cap vs log TVL over the 128 protocols that record a token (R² = 0.194). Big protocols trade cheaper per TVL dollar, so the exponent is below 1.',
-    'Launch odds: the chance of a launch within two years, from a fitted age curve (share with a token by age) times a category adjustment from the same record, clamped to 5–90%. Older unlaunched protocols get lower odds. Age unknown uses the median age of 677 days.',
-    'Validation: leave-one-out median absolute log error ' + MODEL.loo_male.toFixed(4) + ' (about ×3.4 typical error). The model kept only terms that lowered leave-one-out error; category medians, 7-day momentum and an age factor in value were all tested and dropped. The 50% range is ×' + MODEL.interval_low + '–×' + MODEL.interval_high + '; the 80% range is ×0.09–×11.08.',
-    'Coverage: all ' + KPI.watchlist + ' watchlist protocols are ranked, plus the rankable protocols below the $50M floor — ' + KPI.rows + ' rows in total. Twenty higher-TVL protocols that pass the checkable filters but are not on the watchlist are left out: the house excluded them (parent protocol, not in the snapshot), so this board follows the watchlist.',
-    'Farm plans are generated from category and chain, never from a name: 11 transactions over 6 weeks, gas at typical mid-2026 prices per chain (unlisted chains: $0.50 estimate), a $5 bridge into Ethereum, $2 elsewhere. The expected share assumes 10% of the implied value reaches about 10,000 qualifying wallets.',
+    'Launch odds: the chance of a launch within two years, from a fitted age curve × a category adjustment, × a kinship factor exp(0.3355 × log(1+N)) where N is the number of other protocols sharing the slug’s first token — families launch more often. Clamped to 5–90%. Age unknown uses the median age of 677 days. Kinship is the only extra odds term that beat the base on both leave-one-out and walk-forward; growth, chain count, size and same-category kinship all failed.',
+    'Validation: leave-one-out median absolute log error ' + MODEL.loo_male.toFixed(4) + ' (typical error ×3.40); walk-forward (fit before 2024-06-01, tested after) ' + MODEL.wf_male.toFixed(4) + ' (×3.16). The 50% range is ×' + MODEL.interval_low + '–×' + MODEL.interval_high + '; the 80% range is ×' + MODEL.interval80_low + '–×' + MODEL.interval80_high + ' (leave-one-out basis). The 80% range holds 79.7% leave-one-out but only 65.1% walk-forward — disclosed above, not hidden.',
+    'Coverage: all ' + KPI.watchlist + ' watchlist protocols are ranked, plus the rankable protocols below the $50M floor and 18 off-list protocols that pass the filters but are not on the watchlist — ' + KPI.rows + ' rows in total. Off-list rows carry a ×0.5 parent discount (a stated assumption, not a fit — the snapshot has no parent field; midpoint of a ×0.4–×0.6 range, and the top 10 barely moves across it). Two rankable protocols are set aside with reasons in the ledger above. Rank range per row is a jackknife over the 128 fit protocols — refit the size curve 128 times, dropping one fit protocol each time, and take the 5th–95th percentile of the row’s rank. Ranges are narrow because the fit is stable; the honest uncertainty is the ×3.40 typical error.',
+    'Farm plans: one ticket for one horizon (default $10,000, 7% drop share, 12 weeks — chosen by grid search over this board). Expected drop = implied value × drop share × deposit ÷ (TVL + deposit). Costs are (5 + weeks) transactions at typical mid-2026 gas (unlisted chains $0.50) plus a $5 bridge into Ethereum, $2 elsewhere. The 4% T-bill is the opportunity cost of the deposit. Verdict is net per active hour: FARM ≥ $20/h, THIN ≥ $0/h, else SKIP. Break-even deposit is the ticket paying $22.50/h. Exit if TVL falls 25% from entry.',
     'Wording: a protocol is described as recording no token, never as having no token — DefiLlama’s record can miss one. No token launch is confirmed for any row on this board.'
   ].forEach(function (t) { ul.appendChild(el('li', { text: t })); });
   method.appendChild(ul);

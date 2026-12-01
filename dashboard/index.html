@@ -16,6 +16,14 @@
   <div class="masthead-meta" id="meta"></div>
 </header>
 <section class="kpi" id="kpi" aria-label="Key figures"></section>
+<section id="evidence" aria-label="Evidence tables"></section>
+<section id="ledger" aria-label="Protocol ledger"></section>
+<section id="scatter" aria-label="Implied value against TVL"></section>
+<section class="scenario" aria-label="Farm scenario">
+  <div class="seg-group" id="segTicket"></div>
+  <div class="seg-group" id="segShare"></div>
+  <div class="seg-group" id="segWeeks"></div>
+</section>
 <section class="controls" aria-label="Board controls">
   <label class="ctl">Search
     <input id="q" type="search" placeholder="name or slug…" autocomplete="off">
@@ -46,12 +54,14 @@
     </select>
   </label>
   <label class="ctl check"><input id="watchOnly" type="checkbox"> Watchlist only</label>
+  <button id="csvBtn" class="btn" type="button">Export board as CSV</button>
 </section>
 <nav class="tabs" aria-label="Lanes">
   <button id="tabBoard" class="tab active" type="button">Pre-token board</button>
   <button id="tabLive" class="tab" type="button">Live tokens — calibration</button>
 </nav>
 <main id="board" tabindex="-1" aria-busy="true"></main>
+<div id="scrim" hidden></div>
 <aside id="detail" class="detail" aria-label="Protocol detail" hidden></aside>
 <section class="live" id="live" hidden></section>
 <footer class="method" id="method" aria-label="How the radar works"></footer>

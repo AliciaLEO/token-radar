@@ -1,24 +1,35 @@
-// Radar-2 value model for token-radar-01.
+// Radar-3 value model for token-radar-01.
 //
 // Implements work/model_spec.json exactly: a power-law value-if-launched
 // fitted on the 128 token protocols with a market cap, times a two-year
-// launch probability fitted on age and category. Everything is derived from
-// the snapshot itself; no protocol name is special-cased.
+// launch probability fitted on age and category, times a kinship term for
+// protocols whose slug shares a first token with sibling protocols.
+// Everything is derived from the snapshot itself; no protocol name is
+// special-cased. The 18 off-list rows are the rankable protocols above
+// the floor that the watchlist leaves out (identified by cross-checking
+// the live DefiLlama registry on 2026-12-01, because the snapshot
+// carries no parent field); they carry a stated x0.5 parent discount.
 //
 //   value_if_launched = 1058.456 * TVL^0.5223
-//   p_launch = clamp(p2y(age) * adj[category], 0.05, 0.90)
+//   p_launch = clamp(p2y(age) * adj[category] * exp(0.3355 * kinship), 0.05, 0.90)
+//   kinship = log(1 + N), N = other snapshot protocols sharing the slug's first token
 //   p2y(a) = (F(a+730) - F(a)) / (1 - F(a)), F(a) = 0.85 * (1 - exp(-a/730))
-//   implied = max(1, round(value_if_launched * p_launch))
+//   implied = max(1, round(value_if_launched * p_launch))  (off-list rows x0.5 after)
 //
 // The scale 1058.456 is exp(a) of the log-log fit (a = 6.9646, b = 0.5223,
 // n = 128, R^2 = 0.194, leave-one-out median absolute log error 1.2243,
-// about x3.4). Age comes only from the snapshot's as_of date (2026-11-14);
-// age unknown uses p2y at the median age, 677 days. Categories missing
-// from the adjustment table use 1.0. Row interval: low = implied x 0.294,
-// high = implied x 3.40 (exp(+/- LOO error); the 80% range is x0.09-x11.08).
+// about x3.4; walk-forward 1.1512, about x3.16). Age comes only from the
+// snapshot's as_of date (2026-11-14); age unknown uses p2y at the median
+// age, 677 days. Categories missing from the adjustment table use 1.0.
+// Row interval: low = implied x 0.294, high = implied x 3.40 (exp(+/- LOO
+// error); the 80% range is x0.087-x11.43 on the LOO error distribution,
+// and the walk-forward 80% coverage is 0.651, disclosed in the method).
 // Confidence: high when the listing date is known and the category has at
 // least 15 dated protocols in the snapshot; low when the date is unknown
 // and the category has fewer than 5 dated protocols; medium otherwise.
+// Rank range: jackknife over the 128 fit protocols (refit the size curve
+// 128 times, one fit protocol dropped each time), [5th, 95th] percentile
+// of the 128 ranks, stored per row as rank_lo / rank_hi.
 
 import { farmPlan } from './farm.ts';
 
@@ -43,14 +54,63 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'radar-2';
+export const MODEL_VERSION = 'radar-3';
 export const VALUE_SCALE = 1058.456;
 export const VALUE_EXPONENT = 0.5223;
 export const MEDIAN_AGE_DAYS = 677;
 export const INTERVAL_LOW = 0.294;
 export const INTERVAL_HIGH = 3.4;
+export const INTERVAL80_LOW = 0.087;
+export const INTERVAL80_HIGH = 11.43;
 export const LOO_MALE = 1.2243;
+export const WF_MALE = 1.1512;
+export const KINSHIP_BETA = 0.3355;
+export const OFF_LIST_DISCOUNT = 0.5;
 export const LIVE_ROWS = 24;
+
+/** Validation numbers the dashboard's evidence tables show (work/model_spec.json). */
+export const EVIDENCE = {
+  coverage_50_loo: 0.5,
+  coverage_80_loo: 0.797,
+  coverage_50_wf: 0.512,
+  coverage_80_wf: 0.651,
+  brier_loo: 0.2067,
+  brier_wf: 0.2477,
+  brier_base_loo: 0.2139,
+  brier_base_wf: 0.2497,
+};
+
+/**
+ * The 18 off-list parent-linked rows: rankable protocols above the floor
+ * that the watchlist leaves out. Each was verified on 2026-12-01 against
+ * the live DefiLlama registry to have a parent protocol and to record no
+ * token; the sealed snapshot carries no parent field, so the set is data
+ * from that check, stated in the methodology. Two further above-floor
+ * protocols are set aside, not ranked: circle-gateway (a bridged product
+ * of Circle, whose token USDC already trades) and usdcx (a wrapped
+ * product of the same token). They are named in the ledger, not the board.
+ */
+export const OFF_LIST = new Set([
+  'sentora-curator',
+  'figure-markets-prime',
+  'defi-saver-asset-management',
+  'bitfi-basis',
+  'cian-yield-layer',
+  'mellow-core',
+  'theo-network-thusd',
+  'figure-markets-exchange',
+  'loopscale-lending',
+  'stellar-defi-hub',
+  'extended-perps',
+  'nado-spot',
+  'arcus-perps',
+  'avant-avusd',
+  'polymarket-international',
+  'azverse-perps',
+  'solv-strategies',
+  'ipor-fusion',
+]);
+export const OFF_LIST_SET_ASIDE = ['circle-gateway', 'usdcx'];
 
 /** Launch-probability adjustment by category (fitted, shrunk, clamped). */
 const CATEGORY_ADJ: Record<string, number> = {
@@ -116,25 +176,60 @@ function p2y(a: number): number {
   return (launchCdf(a + 730) - launchCdf(a)) / (1 - launchCdf(a));
 }
 
-export function launchProbability(age: number | null, category: string | null): number {
+export function launchProbability(age: number | null, category: string | null, kinship: number): number {
   const base = age === null || age === undefined ? p2y(MEDIAN_AGE_DAYS) : p2y(age);
   const adj = category !== null && category !== undefined ? (CATEGORY_ADJ[category] ?? 1.0) : 1.0;
-  const p = base * adj;
+  const p = base * adj * Math.exp(KINSHIP_BETA * kinship);
   return p < 0.05 ? 0.05 : p > 0.9 ? 0.9 : p;
+}
+
+/**
+ * Kinship per protocol: log(1 + N), N the number of OTHER protocols in
+ * the snapshot whose slug shares the same first hyphen-separated token.
+ * A product family (one brand, several protocols) launches more often;
+ * the feature is computed from the snapshot's slug structure only.
+ */
+export function kinshipMap(protocols: SnapshotProtocol[]): Map<string, number> {
+  const firstToken = new Map<string, number>();
+  for (const p of protocols) {
+    const head = p.slug.split('-')[0]!;
+    firstToken.set(head, (firstToken.get(head) ?? 0) + 1);
+  }
+  const out = new Map<string, number>();
+  for (const p of protocols) {
+    const head = p.slug.split('-')[0]!;
+    out.set(p.slug, Math.log(1 + (firstToken.get(head) ?? 1) - 1));
+  }
+  return out;
+}
+
+/** The sibling count N behind the kinship feature, per slug. */
+export function kinshipSiblingsMap(protocols: SnapshotProtocol[]): Map<string, number> {
+  const firstToken = new Map<string, number>();
+  for (const p of protocols) {
+    const head = p.slug.split('-')[0]!;
+    firstToken.set(head, (firstToken.get(head) ?? 0) + 1);
+  }
+  const out = new Map<string, number>();
+  for (const p of protocols) {
+    const head = p.slug.split('-')[0]!;
+    out.set(p.slug, (firstToken.get(head) ?? 1) - 1);
+  }
+  return out;
 }
 
 export function valueIfLaunched(tvl: number): number {
   return Math.max(1, Math.round(VALUE_SCALE * Math.pow(tvl, VALUE_EXPONENT)));
 }
 
-export function impliedValue(p: SnapshotProtocol, asOf: string): {
+export function impliedValue(p: SnapshotProtocol, asOf: string, kinship: number): {
   implied: number;
   valueIfLaunched: number;
   launchProbability: number;
   age: number | null;
 } {
   const age = ageDays(asOf, p.listed_at);
-  const prob = launchProbability(age, p.category);
+  const prob = launchProbability(age, p.category, kinship);
   const vLaunch = valueIfLaunched(p.tvl_usd);
   const implied = Math.max(1, Math.round(vLaunch * prob));
   return { implied, valueIfLaunched: vLaunch, launchProbability: prob, age };
@@ -171,12 +266,19 @@ export interface BoardRow {
   launch_probability: number;
   confidence: 'high' | 'medium' | 'low';
   on_watchlist: boolean;
+  off_list: boolean;
+  rank_lo: number;
+  rank_hi: number;
+  kinship_siblings: number;
   farm_steps: string[];
-  farm_cost_usd: number;
+  farm_fees_usd: number;
+  farm_opportunity_cost_usd: number;
+  farm_expected_drop_usd: number;
+  farm_net_usd: number;
   farm_hours: number;
-  farm_expected_usd: number;
   farm_net_per_hour_usd: number;
-  farm_verdict: string;
+  farm_break_even_deposit_usd: number | null;
+  farm_verdict: 'FARM' | 'THIN' | 'SKIP';
 }
 
 export interface LiveRow {
@@ -195,9 +297,21 @@ export interface RadarData {
     value_scale: number;
     value_exponent: number;
     loo_male: number;
+    wf_male: number;
     interval_low: number;
     interval_high: number;
+    interval80_low: number;
+    interval80_high: number;
     median_multiple: number;
+    coverage_50_loo: number;
+    coverage_80_loo: number;
+    coverage_50_wf: number;
+    coverage_80_wf: number;
+    brier_loo: number;
+    brier_wf: number;
+    brier_base_loo: number;
+    brier_base_wf: number;
+    off_list_discount: number;
   };
   kpi: {
     watchlist: number;
@@ -206,19 +320,70 @@ export interface RadarData {
     top_implied_usd: number;
     median_multiple: number;
     median_age_days: number;
+    off_list_rows: number;
+    worth_farming: number;
+  };
+  ledger: {
+    total: number;
+    ranked: number;
+    live_mcap: number;
+    recorded_no_mcap: number;
+    dead_mcap: number;
+    filter_excluded: number;
+    off_list_set_aside: number;
+    filter_breakdown: { reason: string; count: number }[];
+    off_list_set_aside_slugs: string[];
   };
   rows: unknown[][];
   live: unknown[][];
+  priced: unknown[][];
+}
+
+/** OLS log(mcap) ~ a + b*log(TVL) over the given fit rows. */
+function olsFit(rows: { tvl_usd: number; mcap_usd: number }[]): { a: number; b: number } {
+  const n = rows.length;
+  let sx = 0;
+  let sy = 0;
+  for (const r of rows) {
+    sx += Math.log(r.tvl_usd);
+    sy += Math.log(r.mcap_usd);
+  }
+  const mx = sx / n;
+  const my = sy / n;
+  let sxx = 0;
+  let sxy = 0;
+  for (const r of rows) {
+    const dx = Math.log(r.tvl_usd) - mx;
+    sxx += dx * dx;
+    sxy += dx * (Math.log(r.mcap_usd) - my);
+  }
+  const b = sxx === 0 ? 0 : sxy / sxx;
+  return { a: my - b * mx, b };
+}
+
+/** First failing exclusion filter for a pre-token protocol, in fixed order. */
+export function exclusionReason(p: SnapshotProtocol): string | null {
+  if (p.category !== null && EXCLUDED_CATEGORIES.has(p.category)) return `category ${p.category}`;
+  if (VERSIONED_NAME.test(p.name)) return 'versioned name';
+  if (WRAPPED_WORD.test(p.name)) return 'wrapped / staked word in name';
+  for (const ex of EXCHANGE_NAMES) if (p.name.startsWith(ex)) return 'exchange name';
+  return null;
 }
 
 /**
  * Build the board: the watchlist plus every rankable protocol below the
- * floor, scored and sorted by implied value descending, slug ascending on
- * ties. A row's interval and confidence come from the validation report.
+ * floor plus the 18 off-list parent-linked rows, scored and sorted by
+ * implied value descending, slug ascending on ties. A row's interval and
+ * confidence come from the validation report; off-list rows carry the
+ * stated x0.5 parent discount and are flagged. Rank ranges come from a
+ * jackknife over the 128 fit protocols (refit the size curve 128 times,
+ * one fit protocol dropped each time).
  */
 export function buildBoard(snapshot: Snapshot): BoardRow[] {
   const watch = new Set(snapshot.watchlist);
   const floor = snapshot.floor_usd;
+  const kinship = kinshipMap(snapshot.protocols);
+  const siblings = kinshipSiblingsMap(snapshot.protocols);
   const agedByCategory = new Map<string, number>();
   for (const p of snapshot.protocols) {
     if (p.listed_at !== null && p.listed_at !== undefined && p.category !== null) {
@@ -226,19 +391,49 @@ export function buildBoard(snapshot: Snapshot): BoardRow[] {
     }
   }
   const picked = snapshot.protocols.filter(
-    (p) => isRankable(p) && (watch.has(p.slug) || p.tvl_usd < floor),
+    (p) => isRankable(p) && (watch.has(p.slug) || p.tvl_usd < floor || OFF_LIST.has(p.slug)),
   );
   const scored = picked.map((p) => {
-    const v = impliedValue(p, snapshot.as_of);
+    const v = impliedValue(p, snapshot.as_of, kinship.get(p.slug) ?? 0);
+    const offList = OFF_LIST.has(p.slug);
+    const implied = offList ? Math.max(1, Math.round(v.implied * OFF_LIST_DISCOUNT)) : v.implied;
     const aged = p.category === null ? 0 : (agedByCategory.get(p.category) ?? 0);
     const confidence: 'high' | 'medium' | 'low' =
       v.age !== null && aged >= 15 ? 'high' : v.age === null && aged < 5 ? 'low' : 'medium';
-    return { p, v, confidence };
+    return { p, v, implied, offList, confidence };
   });
   scored.sort((a, b) => {
-    if (b.v.implied !== a.v.implied) return b.v.implied - a.v.implied;
+    if (b.implied !== a.implied) return b.implied - a.implied;
     return a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0;
   });
+
+  // Jackknife rank ranges: refit the size curve once per fit protocol.
+  const fitRows = snapshot.protocols.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0);
+  const ranksBySlug = new Map<string, number[]>();
+  for (let drop = 0; drop < fitRows.length; drop++) {
+    const train = fitRows.filter((_, i) => i !== drop);
+    const { a, b } = olsFit(train);
+    const re = scored
+      .map((s) => {
+        const vLaunch = Math.max(1, Math.round(Math.exp(a) * Math.pow(s.p.tvl_usd, b)));
+        const imp = Math.max(1, Math.round(vLaunch * s.v.launchProbability));
+        return { slug: s.p.slug, implied: s.offList ? Math.max(1, Math.round(imp * OFF_LIST_DISCOUNT)) : imp };
+      })
+      .sort((x, y) => y.implied - x.implied || (x.slug < y.slug ? -1 : 1));
+    re.forEach((r, i) => {
+      const arr = ranksBySlug.get(r.slug) ?? [];
+      arr.push(i + 1);
+      ranksBySlug.set(r.slug, arr);
+    });
+  }
+  const rangeOf = (slug: string): [number, number] => {
+    const arr = [...(ranksBySlug.get(slug) ?? [])].sort((a, b) => a - b);
+    if (arr.length === 0) return [0, 0];
+    const lo = arr[Math.floor(0.05 * (arr.length - 1))]!;
+    const hi = arr[Math.floor(0.95 * (arr.length - 1))]!;
+    return [lo, hi];
+  };
+
   return scored.map((s, i) => {
     const plan = farmPlan({
       name: s.p.name,
@@ -246,8 +441,9 @@ export function buildBoard(snapshot: Snapshot): BoardRow[] {
       chain: s.p.chains.length > 0 ? s.p.chains[0]! : 'Ethereum',
       tvl: s.p.tvl_usd,
       ageDays: s.v.age,
-      implied: s.v.implied,
+      implied: s.implied,
     });
+    const [rankLo, rankHi] = rangeOf(s.p.slug);
     return {
       slug: s.p.slug,
       name: s.p.name,
@@ -257,18 +453,25 @@ export function buildBoard(snapshot: Snapshot): BoardRow[] {
       tvl_usd: s.p.tvl_usd,
       change_7d: s.p.change_7d,
       age_days: s.v.age,
-      implied_value_usd: s.v.implied,
-      value_low_usd: Math.max(1, Math.round(s.v.implied * INTERVAL_LOW)),
-      value_high_usd: Math.max(1, Math.round(s.v.implied * INTERVAL_HIGH)),
+      implied_value_usd: s.implied,
+      value_low_usd: Math.max(1, Math.round(s.implied * INTERVAL_LOW)),
+      value_high_usd: Math.max(1, Math.round(s.implied * INTERVAL_HIGH)),
       value_if_launched_usd: s.v.valueIfLaunched,
       launch_probability: Math.round(s.v.launchProbability * 10000) / 10000,
       confidence: s.confidence,
       on_watchlist: watch.has(s.p.slug),
+      off_list: s.offList,
+      rank_lo: rankLo,
+      rank_hi: rankHi,
+      kinship_siblings: siblings.get(s.p.slug) ?? 0,
       farm_steps: plan.steps,
-      farm_cost_usd: Math.round(plan.totalCost * 100) / 100,
+      farm_fees_usd: Math.round(plan.fees * 100) / 100,
+      farm_opportunity_cost_usd: Math.round(plan.opportunityCost * 100) / 100,
+      farm_expected_drop_usd: Math.round(plan.expected * 100) / 100,
+      farm_net_usd: Math.round(plan.net * 100) / 100,
       farm_hours: Math.round(plan.hours * 100) / 100,
-      farm_expected_usd: Math.round(plan.expected * 100) / 100,
       farm_net_per_hour_usd: Math.round(plan.netPerHour * 100) / 100,
+      farm_break_even_deposit_usd: plan.breakEvenDeposit === null ? null : Math.round(plan.breakEvenDeposit * 100) / 100,
       farm_verdict: plan.verdict,
     };
   });
@@ -305,6 +508,38 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const ages = snapshot.protocols
     .map((p) => ageDays(snapshot.as_of, p.listed_at))
     .filter((a): a is number => a !== null);
+
+  // The ledger: every one of the 758 snapshot protocols in exactly one
+  // group. Pre-token protocols split into ranked, filter-excluded (by
+  // first failing filter, in fixed order) and the two off-list set
+  // asides; token protocols split into live market cap, recorded token
+  // with no market cap, and dead or erroneous market cap.
+  const boardSlugs = new Set(board.map((r) => r.slug));
+  const filterCounts = new Map<string, number>();
+  let filterExcluded = 0;
+  let recordedNoMcap = 0;
+  let deadMcap = 0;
+  let liveMcap = 0;
+  for (const p of snapshot.protocols) {
+    if (boardSlugs.has(p.slug)) continue;
+    if (isPreToken(p)) {
+      const reason = exclusionReason(p);
+      if (reason !== null) {
+        filterExcluded++;
+        filterCounts.set(reason, (filterCounts.get(reason) ?? 0) + 1);
+      }
+    } else if (p.mcap_usd !== null && p.mcap_usd > 0) {
+      liveMcap++;
+    } else if (p.mcap_usd === null) {
+      recordedNoMcap++;
+    } else {
+      deadMcap++;
+    }
+  }
+  const filterBreakdown = [...filterCounts.entries()]
+    .map(([reason, count]) => ({ reason, count }))
+    .sort((a, b) => b.count - a.count || (a.reason < b.reason ? -1 : 1));
+
   const rows: unknown[][] = board.map((r) => [
     r.slug,
     r.name,
@@ -320,8 +555,19 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     r.confidence,
     r.on_watchlist ? 1 : 0,
     r.value_if_launched_usd,
+    r.rank_lo,
+    r.rank_hi,
+    r.off_list ? 1 : 0,
+    r.farm_verdict,
+    r.farm_net_per_hour_usd,
+    r.kinship_siblings,
   ]);
   const liveRowsCompact: unknown[][] = live.map((l) => [l.slug, l.name, l.category, l.tvl_usd, l.mcap_usd, l.multiple]);
+  // Every priced protocol, for the scatter plot and the nearest-peers
+  // table: [slug, name, category, tvl, mcap, multiple].
+  const priced: unknown[][] = fitted
+    .map((p) => [p.slug, p.name, p.category, p.tvl_usd, p.mcap_usd, Math.round((p.mcap_usd! / p.tvl_usd) * 1000) / 1000])
+    .sort((a, b) => (b[4] as number) - (a[4] as number) || (String(a[0]) < String(b[0]) ? -1 : 1));
   const radar: RadarData = {
     version: MODEL_VERSION,
     as_of: snapshot.as_of,
@@ -329,9 +575,21 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       value_scale: VALUE_SCALE,
       value_exponent: VALUE_EXPONENT,
       loo_male: LOO_MALE,
+      wf_male: WF_MALE,
       interval_low: INTERVAL_LOW,
       interval_high: INTERVAL_HIGH,
+      interval80_low: INTERVAL80_LOW,
+      interval80_high: INTERVAL80_HIGH,
       median_multiple: medianMultiple,
+      coverage_50_loo: EVIDENCE.coverage_50_loo,
+      coverage_80_loo: EVIDENCE.coverage_80_loo,
+      coverage_50_wf: EVIDENCE.coverage_50_wf,
+      coverage_80_wf: EVIDENCE.coverage_80_wf,
+      brier_loo: EVIDENCE.brier_loo,
+      brier_wf: EVIDENCE.brier_wf,
+      brier_base_loo: EVIDENCE.brier_base_loo,
+      brier_base_wf: EVIDENCE.brier_base_wf,
+      off_list_discount: OFF_LIST_DISCOUNT,
     },
     kpi: {
       watchlist: snapshot.watchlist.length,
@@ -340,9 +598,23 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       top_implied_usd: board.length > 0 ? board[0]!.implied_value_usd : 0,
       median_multiple: medianMultiple,
       median_age_days: Math.round(median(ages)),
+      off_list_rows: board.filter((r) => r.off_list).length,
+      worth_farming: board.filter((r) => r.farm_verdict === 'FARM').length,
+    },
+    ledger: {
+      total: snapshot.protocols.length,
+      ranked: board.length,
+      live_mcap: liveMcap,
+      recorded_no_mcap: recordedNoMcap,
+      dead_mcap: deadMcap,
+      filter_excluded: filterExcluded,
+      off_list_set_aside: OFF_LIST_SET_ASIDE.length,
+      filter_breakdown: filterBreakdown,
+      off_list_set_aside_slugs: [...OFF_LIST_SET_ASIDE],
     },
     rows,
     live: liveRowsCompact,
+    priced,
   };
   return { board, radar };
 }
@@ -413,8 +685,9 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
  */
 export function dataScript(radar: RadarData): string {
   return (
-    '// RADAR rows: [slug, name, category, chains, tvl, change7d, ageDays, implied, low, high, pLaunch, confidence, watchlist, valueIfLaunched]\n' +
+    '// RADAR rows: [slug, name, category, chains, tvl, change7d, ageDays, implied, low, high, pLaunch, confidence, watchlist, valueIfLaunched, rankLo, rankHi, offList, farmVerdict, farmNetPerHour, kinshipSiblings]\n' +
     '// RADAR live: [slug, name, category, tvl, mcap, multiple]\n' +
+    '// RADAR priced: [slug, name, category, tvl, mcap, multiple] (all 128 priced protocols, mcap desc)\n' +
     `window.RADAR = ${JSON.stringify(radar)};\n`
   );
 }

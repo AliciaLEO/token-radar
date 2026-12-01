@@ -1,14 +1,16 @@
-// Farm-plan generator for the dashboard. This is the same derivation
-// main.ts writes to board.json (lib/farm.ts): category, chain, TVL and age
-// decide the action, the capital, the hold and every cost and time. No
-// protocol name is special-cased, so the steps the detail view shows are
-// exactly the steps board.json carries for that row.
-//
-// Money model: gas is a typical mid-2026 price per transaction on the
-// protocol's main chain; unlisted chains use a $0.50 estimate. A plan is 11
-// transactions plus a bridge fee ($5 into Ethereum, $2 elsewhere). The
-// expected share assumes 10% of the implied value reaches about 10,000
-// qualifying wallets. Active time is 205 minutes over six weeks.
+// Farm-plan generator for the dashboard. The same derivation main.ts
+// writes to board.json (lib/farm.ts): ticket, drop share and horizon
+// decide the drop, the costs and the verdict; category, chain and TVL
+// decide the action text. Default scenario: $10,000 ticket, 7% drop
+// share, 12 weeks. Drop = implied * share * deposit / (TVL + deposit);
+// costs are (5 + weeks) transactions at the chain's typical gas price
+// plus one bridge fee ($5 into Ethereum, $2 elsewhere); the 4% T-bill
+// is the opportunity cost of the deposit. Net per active hour: FARM
+// at $20/h or better, THIN at $0 or better, SKIP otherwise. Active
+// time is 60 minutes of setup plus 20 minutes per week. Break-even
+// deposit is the ticket that pays $22.50/h, by bisection; rows whose
+// best net per hour is below $22.50 have none. Exit if TVL falls 25%
+// from entry.
 (function () {
   'use strict';
 
@@ -41,25 +43,19 @@
     Doge: 0.05, Zcash: 0.05
   };
   var DEFAULT_GAS = 0.5;
-  var WEEKS = 6;
-  var TX_COUNT = 11;
-  var ACTIVE_MINUTES = 205;
+  var T_BILL_RATE = 0.04;
+  var TIME_VALUE_LOW = 20;
+  var TIME_VALUE_MID = 22.5;
+  var DEFAULT_SCENARIO = { deposit: 10000, share: 0.07, weeks: 12 };
+  var VERDICT_LABEL = {
+    FARM: 'FARM — beats the 4% T-bill and $20/hour',
+    THIN: 'THIN — beats the T-bill, not your time',
+    SKIP: 'SKIP — does not beat the T-bill'
+  };
 
   function gasPerTx(chain) {
     var g = GAS[chain];
     return g === undefined ? DEFAULT_GAS : g;
-  }
-  function capitalFor(tvl) {
-    if (tvl >= 1e9) return 200;
-    if (tvl >= 25e7) return 150;
-    if (tvl >= 1e8) return 100;
-    return 50;
-  }
-  function holdDaysFor(age) {
-    if (age === null || age === undefined) return 45;
-    if (age < 180) return 60;
-    if (age < 365) return 45;
-    return 30;
   }
   function money(n) {
     var sign = n < 0 ? '-' : '';
@@ -69,6 +65,15 @@
     return sign + '$' + a.toFixed(2);
   }
   function money2(n) { return '$' + n.toFixed(2); }
+  // Exact to the cent, for the summary line where the equation must balance.
+  function moneyCents(n) {
+    var sign = n < 0 ? '-' : '';
+    var rounded = Math.round(Math.abs(n) * 100) / 100;
+    var whole = Math.floor(rounded).toLocaleString('en-US');
+    var cents = Math.round((rounded - Math.floor(rounded)) * 100).toString();
+    while (cents.length < 2) cents = '0' + cents;
+    return sign + '$' + whole + '.' + cents;
+  }
 
   var CORE_ACTION = {
     dexs: 'Swap {h} USDC for the chain’s native asset on {n}, then swap it back half an hour later. Two real trades of about {h} each, 15 minutes, roughly {g} in gas. Real swaps count; a single tiny test trade does not.',
@@ -104,45 +109,72 @@
   };
   var GENERIC_ACTION = 'Use {n}’s main feature on {c} with {k} — one real transaction, 15 minutes, roughly {g} in gas. Do the thing the protocol exists for, not a token transfer in and out.';
 
-  function fill(template, name, chain, capital, gas) {
-    var half = Math.round(capital / 2);
+  function fill(template, name, chain, deposit, gas) {
+    var half = Math.round(deposit / 2);
     return template.split('{n}').join(name).split('{c}').join(chain)
-      .split('{k}').join(money(capital)).split('{h}').join(money(half)).split('{g}').join(gas);
+      .split('{k}').join(money(deposit)).split('{h}').join(money(half)).split('{g}').join(gas);
   }
 
   // What one wallet funds with: BTC on Bitcoin, USDC everywhere else.
   function fundingAsset(chain) { return chain === 'Bitcoin' ? 'BTC' : 'USDC'; }
 
-  // input: {name, category, chain, tvl, ageDays, implied}
-  function planFor(input) {
-    var capital = capitalFor(input.tvl);
-    var hold = holdDaysFor(input.ageDays);
+  function breakEvenDeposit(input, scenario, fees, hours) {
+    var r = T_BILL_RATE * scenario.weeks / 52;
+    if (r <= 0 || input.implied <= 0) return null;
+    var target = fees + hours * TIME_VALUE_MID;
+    function netAt(d) {
+      return (input.implied * scenario.share * d) / (input.tvl + d) - d * r - target;
+    }
+    var dStar = Math.sqrt((input.implied * scenario.share * input.tvl) / r) - input.tvl;
+    if (dStar <= 0 || netAt(dStar) <= 0) return null;
+    var lo = 0, hi = dStar, mid, i;
+    for (i = 0; i < 80; i++) {
+      mid = (lo + hi) / 2;
+      if (netAt(mid) < 0) lo = mid; else hi = mid;
+    }
+    return (lo + hi) / 2;
+  }
+
+  // input: {name, category, chain, tvl, ageDays, implied}; scenario: {deposit, share, weeks}
+  function planFor(input, scenario) {
+    scenario = scenario || DEFAULT_SCENARIO;
+    var deposit = scenario.deposit, share = scenario.share, weeks = scenario.weeks;
     var gas = gasPerTx(input.chain);
     var gasText = money2(gas);
     var bridgeFee = input.chain === 'Ethereum' ? 5 : 2;
-    var totalCost = TX_COUNT * gas + bridgeFee;
-    var hours = ACTIVE_MINUTES / 60;
-    var expected = input.implied / 100000;
-    var netPerHour = (expected - totalCost) / hours;
-    var verdict = netPerHour > 20 ? 'Worth farming'
-      : netPerHour >= 5 ? 'Marginal — farm only if you already use this kind of protocol'
-      : 'Not worth farming for the airdrop alone';
+    var txs = 5 + weeks;
+    var fees = txs * gas + bridgeFee;
+    var opportunityCost = deposit * T_BILL_RATE * (weeks / 52);
+    var expected = (input.implied * share * deposit) / (input.tvl + deposit);
+    var hours = (60 + 20 * weeks) / 60;
+    var net = expected - fees - opportunityCost;
+    var netPerHour = net / hours;
+    var verdict = netPerHour >= TIME_VALUE_LOW ? 'FARM' : netPerHour >= 0 ? 'THIN' : 'SKIP';
+    var be = breakEvenDeposit(input, scenario, fees, hours);
     var coreTemplate = CORE_ACTION[(input.category || '').toLowerCase()] || GENERIC_ACTION;
-    var core = fill(coreTemplate, input.name, input.chain, capital, gasText);
-    var weekly = Math.max(10, Math.round(capital / 4));
+    var core = fill(coreTemplate, input.name, input.chain, deposit, gasText);
+    var weekly = Math.max(10, Math.round(deposit / 4));
     var asset = fundingAsset(input.chain);
-    var funding = asset === 'BTC' ? money(capital) + ' of BTC' : money(capital) + ' USDC';
+    var funding = asset === 'BTC' ? money(deposit) + ' of BTC' : money(deposit) + ' USDC';
     var steps = [
-      'Set up a fresh wallet and move ' + funding + ' to ' + input.chain + ' for ' + input.name + '. Budget about ' + gasText + ' in gas per transaction on ' + input.chain + ' and 10 minutes. Keep this wallet separate from your main funds; never fund it from an exchange withdrawal address you use elsewhere.',
-      core,
-      'Provide ' + money(capital) + ' of liquidity to ' + input.name + '’s main pool on ' + input.chain + ' (or stake it where the protocol has no pool) and leave it untouched for at least ' + hold + ' days. Budget ' + gasText + ' in gas and 15 minutes. Do not pull it early: short stays rarely count for points.',
-      'Repeat one small real action every week for ' + WEEKS + ' weeks — a ' + money(weekly) + ' swap, supply or trade, 10–20 minutes each. Spread the activity out: 20 transactions in 48 hours looks like a bot and can disqualify the wallet.',
-      'Check ' + input.name + '’s points or quests page every week and finish any listed off-chain tasks (social posts, referrals, feedback forms). Points rules change without notice; screenshot your points balance weekly so you have a record.',
-      'Log every action in a sheet — date, transaction hash, amount and gas paid. After week 2, confirm your points balance moved; if a week shows zero points, re-read the eligibility rules before spending more.',
-      'Total out-of-pocket about ' + money(totalCost) + ' (gas and fees) over ' + WEEKS + ' weeks, about ' + hours.toFixed(1) + ' hours of active time. Expected share about ' + money(expected) + ' (assumes 10% of the implied value reaches about 10,000 qualifying wallets). Net about ' + money(netPerHour) + '/hour — ' + verdict + '. No token launch is confirmed; this is a bet on a future launch, not a yield.'
+      'WHEN week 0 · COST 1 tx ≈ ' + gasText + ' + $' + bridgeFee + ' bridge · TIME 10 min — Set up a fresh wallet and move ' + funding + ' to ' + input.chain + ' for ' + input.name + '. Keep this wallet separate from your main funds; never fund it from an exchange withdrawal address you use elsewhere.',
+      'WHEN week 0 · COST 2 txs ≈ ' + money(2 * gas) + ' · TIME 15 min — ' + core,
+      'WHEN week 0 · COST 1 tx ≈ ' + gasText + ' · TIME 15 min — Provide ' + money(deposit) + ' of liquidity to ' + input.name + '’s main pool on ' + input.chain + ' (or stake it where the protocol has no pool) and leave it untouched until week ' + weeks + '. Do not pull it early: short stays rarely count for points.',
+      'WHEN weeks 1–' + weeks + ' · COST ' + weeks + ' txs ≈ ' + money(weeks * gas) + ' · TIME 15 min × ' + weeks + ' = ' + ((15 * weeks) / 60).toFixed(1) + ' h — Repeat one small real action every week for ' + weeks + ' weeks — a ' + money(weekly) + ' swap, supply or trade, 10–20 minutes each. Spread the activity out: 20 transactions in 48 hours looks like a bot and can disqualify the wallet.',
+      'WHEN weeks 1–' + weeks + ' · COST $0 · TIME 5 min × ' + weeks + ' = ' + ((5 * weeks) / 60).toFixed(1) + ' h — Check ' + input.name + '’s points or quests page every week and finish any listed off-chain tasks (social posts, referrals, feedback forms). Points rules change without notice; screenshot your points balance weekly so you have a record. Watch TVL: if it falls 25% below the level when you entered, exit at the next weekly action (step 6) instead of continuing.',
+      'WHEN week ' + weeks + ' or the exit trigger · COST 1 tx ≈ ' + gasText + ' · TIME 20 min — Withdraw the position and claim any points. Log every action in a sheet — date, transaction hash, amount and gas paid. After week 2, confirm your points balance moved; if a week shows zero points, re-read the eligibility rules before spending more.',
+      'Expected drop ' + moneyCents(expected) + ' − fees ' + moneyCents(fees) + ' − T-bill ' + moneyCents(opportunityCost) + ' = net ' + moneyCents(net) + ' over ' + hours.toFixed(1) + ' h → ' + money(netPerHour) + '/h — ' + VERDICT_LABEL[verdict] + '. Break-even deposit ' + (be === null ? 'none at $22.50/h' : money(be)) + ' (ticket that pays $22.50/h). Exit if TVL falls 25% from entry. No token launch is confirmed; this is a bet on a future launch, not a yield.'
     ];
-    return { steps: steps, capital: capital, holdDays: hold, weeks: WEEKS, totalCost: totalCost, hours: hours, expected: expected, netPerHour: netPerHour, verdict: verdict };
+    return {
+      steps: steps, deposit: deposit, share: share, weeks: weeks,
+      fees: fees, opportunityCost: opportunityCost, expected: expected,
+      net: net, hours: hours, netPerHour: netPerHour, verdict: verdict,
+      breakEvenDeposit: be
+    };
   }
 
-  window.FarmPlan = { planFor: planFor, gasPerTx: gasPerTx, capitalFor: capitalFor };
+  window.FarmPlan = {
+    planFor: planFor, gasPerTx: gasPerTx,
+    DEFAULT_SCENARIO: DEFAULT_SCENARIO, VERDICT_LABEL: VERDICT_LABEL
+  };
 })();

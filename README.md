@@ -4,7 +4,7 @@
 [![rank](https://make.fun/badge/token-radar-01/AliciaLEO/token-radar/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 [![reward](https://make.fun/badge/token-radar-01/AliciaLEO/token-radar/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 
-Token launch radar: ranks 178 DeFi protocols with no recorded token by implied token value — a power-law model fit on the sealed 758-protocol snapshot, with costed farm plans and an offline dashboard.
+Token launch radar: ranks 196 DeFi protocols with no recorded token by implied token value — a power-law model fit on the sealed 758-protocol snapshot (radar-3: kinship odds term, 18 off-list parent-linked rows at a ×0.5 discount), with costed farm plans and an offline dashboard.
 
 ## Run it
 
