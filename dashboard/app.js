@@ -124,7 +124,6 @@ printed 79.1% from a wrong width); WF miss x3.05. */
 
   var meta = document.getElementById('meta');
   meta.appendChild(el('div', {}, [el('b', { text: 'Snapshot ' }), document.createTextNode(DATA.as_of + ' (DefiLlama)')]));
-  meta.appendChild(el('div', {}, [el('b', { text: 'Model ' }), document.createTextNode(DATA.version + ' · LOO miss ×3.46 · WF miss ×3.05')]));
 
   var kpi = document.getElementById('kpi');
   var vc = verdictCounts();
@@ -380,6 +379,10 @@ printed 79.1% from a wrong width); WF miss x3.05. */
     var rows = filtered();
     var fc = verdictCounts().FARM;
     app.appendChild(el('p', { class: 'count' }, [document.createTextNode(rows.length + ' of ' + ROWS.length + ' rows — ' + fc + ' FARM — '), el('button', { type: 'button', class: 'seg', text: 'FARM first', onclick: function () { state.sort = 'farm'; document.getElementById('sort').value = 'farm'; render(); } }), document.createTextNode(' — click a row for detail.')]));
+    var ss = scenario.share, st = [];
+    [3.5, 7, 14].forEach(function (p) { scenario.share = p / 100; st.push(p + '% ' + verdictCounts().FARM); });
+    scenario.share = ss;
+    app.appendChild(el('p', { class: 'note', text: 'FARM by drop share: ' + st.join(' · ') }));
     var table = el('table', { class: 'board' });
     var head = el('tr', {}, ['#', 'Protocol', 'Category', 'Chains', 'TVL', '7d', 'Age', 'Implied value', 'Rank range', 'Launch odds', 'Farm', 'Farm plan'].map(function (h, i) {
       return el('th', { class: (i === 0 || (i >= 4 && i !== 11)) ? 'num' : '', text: h });
@@ -471,6 +474,7 @@ printed 79.1% from a wrong width); WF miss x3.05. */
     box.appendChild(el('button', { class: 'close', type: 'button', text: 'Close ×', onclick: function () { closeDetail(); } }));
     var h = el('h2', {}, [document.createTextNode(row[1] + '  '), el('small', { text: row[0] + (row[12] === 1 ? ' · on the watchlist' : '') + (row[16] === 1 ? ' · off-list (×0.5 parent discount)' : '') })]);
     box.appendChild(h);
+    box.appendChild(el('p', { class: 'note', text: 'Why #' + (ROWS.indexOf(row) + 1) + ': ' + fmtUsdFull(re.vLaunch) + ' at launch × ' + (re.p * 100).toFixed(0) + '% odds = ' + fmtUsdFull(row[7]) + (row[16] ? ' · off-list ×0.5' : '') + '; farm ' + plan.verdict + ' ' + m2(plan.netPerHour) + '/h.' }));
     var cols = el('div', { class: 'detail-cols' });
     var left = el('div', {});
     var dl = el('dl', {});
