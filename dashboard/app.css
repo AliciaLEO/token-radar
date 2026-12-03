@@ -28,7 +28,6 @@ h1, h2, h3 { margin: 0; }
 .masthead { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; padding: 16px 0 10px; border-bottom: 2px solid var(--accent); }
 .masthead h1 { font-family: var(--mono); font-size: 30px; letter-spacing: 4px; color: var(--accent); }
 .tagline { margin: 4px 0 0; color: var(--muted); max-width: 560px; }
-.guide { margin: 6px 0 0; color: var(--muted); font-size: 12px; max-width: 700px; }
 .masthead-meta { font-family: var(--mono); font-size: 12px; color: var(--muted); text-align: right; align-self: end; }
 .masthead-meta b { color: var(--ink); }
 .kpi { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 1px; background: var(--line); border: 1px solid var(--line); margin: 14px 0; }
@@ -51,8 +50,10 @@ h1, h2, h3 { margin: 0; }
   border-bottom: none; padding: 8px 14px; font: inherit; cursor: pointer; border-radius: 4px 4px 0 0;
 }
 .tab.active { background: var(--panel2); color: var(--accent); border-color: var(--accent); }
-table.board { width: 100%; border-collapse: collapse; background: var(--panel2); border: 1px solid var(--line); font-size: 13px; }
+table.board, table.evi, .math, #scatter svg { background: var(--panel2); border: 1px solid var(--line); }
+table.board { width: 100%; border-collapse: collapse; font-size: 13px; }
 .board th, .board td { padding: 5px 8px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: top; }
+#board .board td:last-child { font-size: 12px; line-height: 1.35; }
 .board thead th { position: sticky; top: 0; background: var(--panel2); z-index: 2; }
 .board th { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; white-space: nowrap; }
 .board tbody tr { cursor: pointer; }
@@ -72,13 +73,10 @@ table.board { width: 100%; border-collapse: collapse; background: var(--panel2);
 .detail dt { font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: var(--muted); }
 .detail dd { margin: 2px 0 0; font-family: var(--mono); }
 .detail h3 { margin-top: 16px; color: var(--accent); font-size: 13px; text-transform: uppercase; letter-spacing: 1px; }
-.math { font-family: var(--mono); background: var(--panel2); border: 1px solid var(--line); padding: 10px 12px; border-radius: 3px; overflow-x: auto; }
+.math { font-family: var(--mono); padding: 10px 12px; border-radius: 3px; overflow-x: auto; }
 .math .ok { color: var(--accent); }
 .math .bad { color: var(--red); }
-.steps { margin: 8px 0 0; padding-left: 22px; }
-.steps li { margin: 8px 0; }
-.steps li::marker { color: var(--accent); font-family: var(--mono); }
-.verdict { font-weight: 700; }
+.verdict { display: inline-block; font-weight: 700; padding: 0 6px; border: 1px solid currentColor; border-radius: 3px; }
 .verdict.good { color: var(--accent); }
 .verdict.mid { color: var(--amber); }
 .verdict.poor { color: var(--red); }
@@ -87,28 +85,23 @@ table.board { width: 100%; border-collapse: collapse; background: var(--panel2);
 .live p { color: var(--muted); margin: 0 0 8px; }
 .method { border-top: 1px solid var(--line); margin-top: 24px; padding-top: 14px; color: var(--muted); font-size: 13px; }
 .method h2 { color: var(--ink); font-size: 15px; margin-bottom: 6px; }
-.method code { font-family: var(--mono); color: var(--ink); font-size: 12px; }
 .method ul { margin: 6px 0; padding-left: 20px; }
 .method li { margin: 4px 0; }
-@media (max-width: 760px) {
-  body { padding: 0 8px 32px; }
-  .board th:nth-child(4), .board td:nth-child(4),
-  .board th:nth-child(7), .board td:nth-child(7) { display: none; }
-}
-
 /* ---- v2/v3: evidence, ledger, scatter, scenario, in-flow detail ---- */
 #evidence { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin: 18px 0; }
 .evidence { margin: 0; }
 #ledger, #scatter, #ledgerDetail { margin: 18px 0; }
 .evidence h2, #ledger h2, #scatter h2 { font-size: 15px; margin-bottom: 4px; }
 .note { color: var(--muted); font-size: 12px; margin: 4px 0 8px; }
-table.evi { width: 100%; border-collapse: collapse; background: var(--panel2); border: 1px solid var(--line); font-size: 13px; }
+table.evi { width: 100%; border-collapse: collapse; font-size: 13px; }
 .evi th, .evi td { padding: 6px 8px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: top; }
-.evi th { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; white-space: nowrap; }
+.evi th { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; }
 .evi td.num, .evi th.num { text-align: right; font-family: var(--mono); white-space: nowrap; }
+.evi th.num { white-space: normal; }
 .evi tr.kept td { color: var(--accent); }
 .evi tr.dropped td { color: var(--muted); }
-.evi.farm td, .evi.peers td { font-size: 12px; }
+.evi.farm td { font-size: 12px; padding: 3px 8px; }
+.evi.peers td { font-size: 12px; }
 .stackbar { display: flex; height: 18px; border: 1px solid var(--line); margin: 8px 0 10px; overflow: hidden; }
 .stackbar .seg { height: 100%; }
 .stackbar .seg.accent { background: var(--accent); }
@@ -121,7 +114,7 @@ table.evi { width: 100%; border-collapse: collapse; background: var(--panel2); b
 .checks li { margin: 0; }
 .checks li.ok { color: var(--accent); }
 .checks li.bad { color: var(--red); }
-#scatter svg { width: 100%; height: auto; display: block; background: var(--panel2); border: 1px solid var(--line); }
+#scatter svg { width: 100%; height: auto; display: block; }
 #scatter .grid { stroke: var(--line); stroke-width: 1; }
 #scatter .ax { fill: var(--muted); font-size: 11px; font-family: var(--mono); }
 #scatter .band { fill: var(--accent); opacity: 0.08; }
@@ -135,7 +128,7 @@ table.evi { width: 100%; border-collapse: collapse; background: var(--panel2); b
 .seg.on { background: var(--panel2); color: var(--accent); border-color: var(--accent); }
 .badge.off { color: var(--blue); border-color: var(--blue); }
 .detail dl.vbox { grid-template-columns: repeat(3, 1fr); }
-.detail-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+.detail-cols { display: grid; grid-template-columns: 1fr 1.4fr; gap: 18px; }
 .detail-cols > div { min-width: 0; }
 .detail h3 { margin-top: 14px; }
 .detail .math { white-space: pre-wrap; word-break: break-word; }
