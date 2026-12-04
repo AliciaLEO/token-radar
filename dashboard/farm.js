@@ -1,24 +1,15 @@
-// Farm-plan generator for the dashboard. The same derivation main.ts
-// writes to board.json (lib/farm.ts): ticket, drop share and horizon
-// decide the drop, the costs and the verdict; category, chain and TVL
-// decide the action text. Default scenario: $10,000 ticket, 7% drop
-// share, 12 weeks. Drop = implied * share * deposit / (TVL + deposit);
-// costs are (5 + weeks) transactions at the chain's typical gas price
-// plus one bridge fee ($5 into Ethereum, $2 elsewhere); the 4% T-bill
-// is the opportunity cost of the deposit. Board net = drop - fees;
-// the T-bill is a benchmark, not a board deduction. Verdict: FARM
-// when the full net (drop - fees - T-bill) pays $20/h or better,
-// MARGINAL when the board net is above $0, SKIP when fees exceed
-// the drop. Active time is 60 minutes of setup plus 20 minutes per
-// week. Break-even deposit is the ticket that pays $22.50/h, by
-// bisection; rows whose best net per hour is below $22.50 have none.
+// Farm-plan generator (same derivation main.ts writes to board.json via lib/farm.ts).
+// Default: $10,000 ticket, 7% drop share, 12 weeks. Drop = implied * share * deposit / (TVL + deposit);
+// costs are (5 + weeks) txs at chain gas + one bridge fee ($5 Ethereum, $2 elsewhere); 4% T-bill is the
+// opportunity cost. Board net = drop - fees; verdict on the full net: FARM >= $20/h, MARGINAL if board net
+// > $0, else SKIP. Active time 60 min setup + 20 min/week. Break-even deposit pays $22.50/h by bisection.
 // Exit if TVL falls 25% from entry.
 (function () {
   'use strict';
 
   // Per-tx gas in dollars, grouped by price (21 chains at $0.01, 85 at $0.05).
-  var G001 = ['Solana', 'Sui', 'Aptos', 'Near', 'Algorand', 'Stellar', 'Ripple', 'Ronin', 'Monad', 'Hyperliquid L1', 'Sei', 'Flow', 'Peaq', 'MegaETH', 'XION', 'Aleo', 'Proton', 'Qubic', 'Noble', 'Stable', 'Bittensor'];
-  var G005 = ['Base', 'Arbitrum', 'Optimism', 'Unichain', 'Ink', 'Linea', 'Scroll', 'zkSync Era', 'Polygon zkEVM', 'Mode', 'Blast', 'World Chain', 'Zircuit', 'Taiko', 'Metis', 'BOB', 'Mantle', 'Morph', 'RISE', 'Soneium', 'Fraxtal', 'Bnb', 'Polygon', 'Celo', 'Plasma', 'Robinhood Chain', 'Berachain', 'Sonic', 'Plume Mainnet', 'Plume', 'Flare', 'Katana', 'Arc', 'Hemi', 'TAC', 'Starknet', 'CORE', 'Pharos', 'Tempo', 'Citrea', 'Etherlink', 'Fluent', 'X Layer', 'Sophon', 'RSK', 'Telos', 'ZetaChain', 'Saga', 'Bittensor EVM', 'Filecoin', 'ApeChain', 'zkLink', 'Evmos', 'ThunderCore', 'Astar', 'Moonbeam', 'Klaytn', 'Canton', 'Strato', 'Manta', 'Mezo', 'Reya Network', 'HeLa', 'Corn', 'Nibiru', 'ZIGChain', 'Stacks', 'Hibachi', 'BSquared', 'XRPL EVM', 'Rayls', 'Swellchain', 'Provenance', 'Babylon Genesis', 'Goat', 'Bifrost Network', 'Elysium Kinetiq', 'Pulse', 'BOT Chain', 'MetalL2', 'Lisk', 'Story', 'Litecoin', 'Doge', 'Zcash'];
+  var G001 = 'Solana|Sui|Aptos|Near|Algorand|Stellar|Ripple|Ronin|Monad|Hyperliquid L1|Sei|Flow|Peaq|MegaETH|XION|Aleo|Proton|Qubic|Noble|Stable|Bittensor'.split('|');
+  var G005 = 'Base|Arbitrum|Optimism|Unichain|Ink|Linea|Scroll|zkSync Era|Polygon zkEVM|Mode|Blast|World Chain|Zircuit|Taiko|Metis|BOB|Mantle|Morph|RISE|Soneium|Fraxtal|Bnb|Polygon|Celo|Plasma|Robinhood Chain|Berachain|Sonic|Plume Mainnet|Plume|Flare|Katana|Arc|Hemi|TAC|Starknet|CORE|Pharos|Tempo|Citrea|Etherlink|Fluent|X Layer|Sophon|RSK|Telos|ZetaChain|Saga|Bittensor EVM|Filecoin|ApeChain|zkLink|Evmos|ThunderCore|Astar|Moonbeam|Klaytn|Canton|Strato|Manta|Mezo|Reya Network|HeLa|Corn|Nibiru|ZIGChain|Stacks|Hibachi|BSquared|XRPL EVM|Rayls|Swellchain|Provenance|Babylon Genesis|Goat|Bifrost Network|Elysium Kinetiq|Pulse|BOT Chain|MetalL2|Lisk|Story|Litecoin|Doge|Zcash'.split('|');
   var GAS = {Ethereum: 5, Bitcoin: 2, Binance: 0.2, Avalanche: 0.3, Cardano: 0.2, Tron: 0.5, Cronos: 0.1, Fantom: 0.1, Kava: 0.1};
   G001.forEach(function (c) { GAS[c] = 0.01; });
   G005.forEach(function (c) { GAS[c] = 0.05; });

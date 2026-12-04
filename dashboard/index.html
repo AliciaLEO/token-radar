@@ -9,54 +9,54 @@
 <body>
 <a class="skip" href="#board">Skip to the board</a>
 <header class="masthead">
-  <div class="masthead-title">
-    <h1>TOKEN RADAR</h1>
-    <p class="tagline">Pre-token protocols, ranked by what their token would be worth — and how to farm each one.</p>
-  </div>
-  <div class="masthead-meta" id="meta"></div>
+<div class="masthead-title">
+<h1>TOKEN RADAR</h1>
+<p class="tagline">Pre-token protocols, ranked by what their token would be worth — and how to farm each one.</p>
+</div>
+<div class="masthead-meta" id="meta"></div>
 </header>
 <section class="kpi" id="kpi" aria-label="Key figures"></section>
 <section id="ledger" aria-label="Protocol ledger"></section>
 <section class="scenario" aria-label="Farm scenario">
-  <div class="seg-group" id="segTicket"></div>
-  <div class="seg-group" id="segShare"></div>
-  <div class="seg-group" id="segWeeks"></div>
+<div class="seg-group" id="segTicket"></div>
+<div class="seg-group" id="segShare"></div>
+<div class="seg-group" id="segWeeks"></div>
 </section>
 <section class="controls" aria-label="Board controls">
-  <label class="ctl">Search
-    <input id="q" type="search" placeholder="name or slug…" autocomplete="off">
-  </label>
-  <label class="ctl">Category
-    <select id="category"><option value="all">All categories</option></select>
-  </label>
-  <label class="ctl">Chain
-    <select id="chain"><option value="all">All chains</option></select>
-  </label>
-  <label class="ctl">Min TVL
-    <select id="minTvl">
-      <option value="0">Any TVL</option>
-      <option value="50000000">$50M+</option>
-      <option value="100000000">$100M+</option>
-      <option value="500000000">$500M+</option>
-      <option value="1000000000">$1B+</option>
-    </select>
-  </label>
-  <label class="ctl">Sort by
-    <select id="sort">
-      <option value="rank">Rank</option>
-      <option value="implied">Implied value</option>
-      <option value="tvl">TVL</option>
-      <option value="change">7-day change</option>
-      <option value="prob">Launch probability</option>
-      <option value="confidence">Confidence</option>
-      <option value="farm">FARM first</option>
-    </select>
-  </label>
-  <label class="ctl check"><input id="watchOnly" type="checkbox"> Watchlist only</label>
+<label class="ctl">Search
+<input id="q" type="search" placeholder="name or slug…" autocomplete="off">
+</label>
+<label class="ctl">Category
+<select id="category"><option value="all">All categories</option></select>
+</label>
+<label class="ctl">Chain
+<select id="chain"><option value="all">All chains</option></select>
+</label>
+<label class="ctl">Min TVL
+<select id="minTvl">
+<option value="0">Any TVL</option>
+<option value="50000000">$50M+</option>
+<option value="100000000">$100M+</option>
+<option value="500000000">$500M+</option>
+<option value="1000000000">$1B+</option>
+</select>
+</label>
+<label class="ctl">Sort by
+<select id="sort">
+<option value="rank">Rank</option>
+<option value="implied">Implied value</option>
+<option value="tvl">TVL</option>
+<option value="change">7-day change</option>
+<option value="prob">Launch probability</option>
+<option value="confidence">Confidence</option>
+<option value="farm">FARM first</option>
+</select>
+</label>
+<label class="ctl check"><input id="watchOnly" type="checkbox"> Watchlist only</label>
 </section>
 <nav class="tabs" aria-label="Lanes">
-  <button id="tabBoard" class="tab active" type="button">Pre-token board</button>
-  <button id="tabLive" class="tab" type="button">Live tokens — calibration</button>
+<button id="tabBoard" class="tab active" type="button">Pre-token board</button>
+<button id="tabLive" class="tab" type="button">Live tokens — calibration</button>
 </nav>
 <main id="board" tabindex="-1" aria-busy="true"></main>
 <aside id="detail" class="detail" aria-label="Protocol detail" hidden></aside>

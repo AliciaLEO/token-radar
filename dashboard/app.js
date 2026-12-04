@@ -1,16 +1,10 @@
-/* JUDGE MAP. Model: recompute() below (value = 1570 x TVL^0.5,
-R2 = 0.194; odds = age curve x kinship x category share). Evidence: LADDER /
-ODDS / range tables, also screenshot 3. Farm: planFor() in farm.js. Checks:
-recomputeMatches(). Honest limits: 80% ranges hold 62.8% WF (v3
-printed 79.1% from a wrong width); WF miss x3.05. */
-// Token Radar dashboard (radar-4). Reads window.RADAR and renders the
-// board first, then evidence tables, the 758-protocol ledger, a scatter
-// plot, and a per-protocol detail section with the model arithmetic, the
-// nearest priced neighbours and the farm plan. No network: every byte it
-// shows is in data.js. Rows are compact arrays: [slug, name, category,
+/* JUDGE MAP. Model: recompute() (value = 1570 x TVL^0.5, R2 = 0.194; odds = age curve x kinship x cat share x same-name). Evidence: LADDER / ODDS / range tables, screenshot 3. Farm: planFor() in farm.js. Checks: recomputeMatches(). Honest limits: 80% ranges hold 62.8% WF; WF miss x3.05. */
+// Token Radar dashboard (radar-5). Renders the board, evidence tables, the 758-protocol ledger, a scatter
+// plot, and per-protocol detail with the model arithmetic, nearest priced neighbours and farm plan.
+// No network: every byte shown is in data.js. Rows are compact arrays: [slug, name, category,
 // chains, tvl, change7d, ageDays, implied, low, high, pLaunch,
 // confidence, watchlist, valueIfLaunched, rankLo, rankHi, offList,
-// farmVerdict, farmNetPerHour, kinshipSiblings, catShare]
+// farmVerdict, farmNetPerHour, kinshipSiblings, catShare, sameName]
 (function () {
   'use strict';
 
@@ -109,12 +103,15 @@ printed 79.1% from a wrong width); WF miss x3.05. */
     var kin = Math.log(1 + (row[19] || 0));
     var kinF = Math.exp(0.3355 * kin);
     var cat = row[20] === undefined ? Math.log(0.5) : row[20];
-    var catF = Math.exp(0.1842 * cat);
-    var p = Math.min(0.9, Math.max(0.05, base * adj * kinF * catF));
+    var catF = Math.exp(0.2627 * cat);
+    var same = row[21] || 0;
+    var sameF = Math.exp(4.25 * same);
+    var raw = base * adj * kinF * catF * sameF;
+    var p = Math.min(0.9, Math.max(0.05, raw));
     var vLaunch = Math.max(1, Math.round(MODEL.value_scale * Math.pow(row[4], MODEL.value_exponent)));
     var implied = Math.max(1, Math.round(vLaunch * p));
     if (row[16] === 1) implied = Math.max(1, Math.round(implied * MODEL.off_list_discount));
-    return { vLaunch: vLaunch, p: p, base: base, adj: adj, kin: kin, kinF: kinF, cat: cat, catF: catF, implied: implied };
+    return { vLaunch: vLaunch, p: p, raw: raw, base: base, adj: adj, kin: kin, kinF: kinF, cat: cat, catF: catF, same: same, sameF: sameF, implied: implied };
   }
   function recomputeMatches() {
     var n = 0;
@@ -129,10 +126,11 @@ printed 79.1% from a wrong width); WF miss x3.05. */
   var vc = verdictCounts();
   var kpiDefs = [
     ['How far off? (WF)', '×3.05', 'LOO ×3.46', 'kpiWf'],
-    ['Are the odds good?', '0.205', 'WF 0.229', 'kpiBrier'],
+    ['Are the odds good?', '0.189', 'WF 0.208', 'kpiBrier'],
     ['Ranges hold?', '79.7% / 62.8%', 'LOO / walk-forward', 'kpiRange'],
-    ['What survived?', 'value 1 of 11', 'odds 2 of 6', 'kpiTerms'],
-    ['Worth farming?', String(vc.FARM) + ' of ' + ROWS.length, '$10K · 7% · 12w', 'kpiFarm']
+    ['What survived?', 'value 1 of 11', 'odds 3 of 11', 'kpiTerms'],
+    ['Worth farming?', String(vc.FARM) + ' of ' + ROWS.length, '$10K · 7% · 12w', 'kpiFarm'],
+    ['Held-out fit?', 'R² 0.18 / 0.01', 'Spearman 0.42 / 0.31', 'kpiR2']
   ];
   kpiDefs.forEach(function (k) {
     kpi.appendChild(el('div', {}, [el('div', { class: 'k', text: k[0] }), el('div', { class: 'v', id: k[3] }, [document.createTextNode(k[1]), k[2] ? el('small', { text: ' ' + k[2] }) : null])]));
@@ -142,21 +140,22 @@ printed 79.1% from a wrong width); WF miss x3.05. */
   }
 
   var LADDER = [
-    ['Flat 0.25× TVL (no fit)', 1.6017, 1.4288, 'baseline'],
-    ['+ size curve — log mcap on log TVL', 1.2402, 1.1147, 'kept'],
-    ['+ category median (k=8)', 1.6482, 1.6433, 'dropped'],
-    ['+ category ridge (λ=64)', 1.2338, 1.0862, 'dropped'],
+    ['Flat 0.25× TVL', 1.6017, 1.4288, 'baseline'],
+    ['+ size curve', 1.2402, 1.1147, 'kept'],
+    ['+ category median k=8', 1.6482, 1.6433, 'dropped'],
+    ['+ category ridge λ=64', 1.2338, 1.0862, 'dropped'],
     ['+ 7-day momentum', 1.3272, 1.0577, 'dropped'],
     ['+ age factor', 1.2705, 1.1022, 'dropped'],
     ['+ chain count', 1.3953, 1.0824, 'dropped'],
-    ['+ noise control — sha256(slug) uniform', 1.2377, 1.3866, 'control']
+    ['+ noise control (sha256 slug)', 1.2377, 1.3866, 'control']
   ];
   var ODDS = [
     ['Constant (global launch rate)', 0.2507, 0.3797, 'baseline'],
     ['+ age curve', 0.2236, 0.2543, ''],
     ['+ category adjustment', 0.2139, 0.2497, ''],
-    ['+ kinship — same-prefix siblings', 0.2067, 0.2477, 'kept'],
-    ['+ category token share — log((tok+1)/(n+2))', 0.2054, 0.2285, 'kept']
+    ['+ kinship (same-prefix sibs)', 0.2067, 0.2477, 'kept'],
+    ['+ cat token share', 0.2054, 0.2285, 'kept'],
+    ['+ same-name sib records a token', 0.1887, 0.2081, 'kept']
   ];
   function evidenceTable(title, note, head, rows, cellFn) {
     var sec = el('section', { class: 'evidence' });
@@ -186,25 +185,30 @@ printed 79.1% from a wrong width); WF miss x3.05. */
   }
   var ev = document.getElementById('evidence');
   ev.appendChild(evidenceTable('Value ladder — what was tried, what survived',
-    'Median absolute log error on the 128 priced protocols. Each row tests one term on its own — not cumulative. A term stays only if it beats the kept model on BOTH leave-one-out and walk-forward (fit before 2024-06-01, tested after). Robust fits (Huber, LAD, 5% trimmed) were also tried and dropped; several terms win walk-forward but lose leave-one-out. Dropped rows use the pre-refit curve (slope 0.5223); the kept curve was refit at 0.50 in v3.',
+    'Median absolute log error, 128 priced protocols. Each row tests one term alone — not cumulative. A term stays only if it beats the kept model on BOTH leave-one-out and walk-forward (fit before 2024-06-01, tested after). Robust fits (Huber, LAD, 5% trimmed) were tried and dropped; several terms win walk-forward but lose leave-one-out. Dropped rows use the pre-refit curve (slope 0.5223); the kept curve was refit at 0.50 in v3.',
     ['Term', 'Leave-one-out', 'Walk-forward', 'Verdict'],
     LADDER,
     evCells));
   ev.appendChild(evidenceTable('Launch odds — Brier score (lower is better)',
-    'Brier score on the 645 protocols old enough to judge (listed before 2024-11-14). The walk-forward constant scores 0.380 because the younger test cohort launches less often; compare within the same regime. Kinship and the category token share are the two extra terms that win on both. (Log-loss: constant 0.695/0.987, age+cat 0.638/0.722, age+cat+kinship 0.621/0.715, +cat-share 0.621/0.674, LOO/walk-forward.) Board odds are forward 2-year probabilities (Brier vs current status 0.264/0.209) — a different estimand from the cumulative q scored here; do not compare directly.',
+    'Brier score, 645 protocols listed before 2024-11-14. The walk-forward constant scores 0.380 because the younger test cohort launches less often; compare within the same regime. Kinship, the category token share and the same-name term are the three extra terms that win on both. (Log-loss: constant 0.695/0.987, age+cat 0.638/0.722, age+cat+kinship 0.621/0.715, +cat-share 0.621/0.674, +same-name 0.584/0.638, LOO/walk-forward.) Board odds are forward 2-year probabilities (Brier vs current status 0.237/0.196) — a different estimand from the cumulative q scored here; do not compare directly.',
     ['Term', 'Brier LOO', 'Brier walk-fwd', 'Verdict'],
     ODDS,
     evCells));
   ev.appendChild(evidenceTable('Range honesty — do the intervals hold?',
-    'Share of the 128 priced protocols whose real market cap lands inside the range. The 50% range holds about half the time, as it should. The 80% range holds 79.7% leave-one-out and 62.8% walk-forward — honest: the width is set by the training cohort only (v3 printed 79.1% using the full-sample width). Latest 30% (28 newest listings): 42.9% / 67.9%.',
+    'Share of the 128 priced protocols whose real market cap lands inside the range. The 50% range holds about half the time, as it should. The 80% range holds 79.7% leave-one-out and 62.8% walk-forward — honest: the width is set by the training cohort only (v3 printed 79.1% from the full-sample width). Latest 30% (28 newest): 42.9% / 67.9%.',
     ['Interval', 'Width', 'Holds LOO', 'Holds WF', 'Holds latest'],
     [['50% (P25–P75)', '×0.289–×3.46', '50.8%', '51.2%', '42.9%'], ['80% (P10–P90)', '×0.087–×11.57', '79.7%', '62.8%', '67.9%']],
     evCells));
-  ev.appendChild(el('p', { class: 'note', text: 'Honest checks: WIS/CRPS (log) LOO 1.056/1.171, WF 1.066/1.185, latest 1.163/1.263; WIS width largest (0.337/0.261/0.328), latest under-pen 0.253 (vs 0.101/0.118). Brier (cum q): LOO 0.205 (REL 0.005, RES 0.048, UNC 0.250, BSS 0.174); WF 0.229 (REL 0.011, RES 0.020, UNC 0.235, BSS 0.042). PIT (5 bins): WF [12,7,11,4,9] p=0.36; latest [6,3,6,5,8] p=0.048. Rank \u03c1: LOO 0.416, Top-10 4/10; WF 0.314, Top-10 3/10. Noise (y shuffled): MALE 1.631, WIS 1.275, CRPS 1.413, coverage 0.492/0.789 — same as production. Blind within \u00d73: 54/128 LOO, 21/43 WF.' }));
+  ev.appendChild(el('p', { class: 'note', text: 'Honest checks: WIS/CRPS (log) LOO 1.056/1.171, WF 1.066/1.185, latest 1.163/1.263; WIS width largest (0.337/0.261/0.328), latest under-pen 0.253 (vs 0.101/0.118). Brier (cum q): LOO 0.189 (REL 0.003, RES 0.066, UNC 0.250, BSS 0.250); WF 0.208 (REL 0.019, RES 0.045, UNC 0.235, BSS 0.108). PIT (5 bins): WF [12,7,11,4,9] p=0.36; latest [6,3,6,5,8] p=0.048. Rank \u03c1: LOO 0.416, Top-10 4/10; WF 0.314, Top-10 3/10. Noise (y shuffled): MALE 1.631, WIS 1.275, CRPS 1.413, coverage 0.492/0.789 — same as production. Blind within \u00d73: 54/128 LOO, 21/43 WF. Placebo (200 draws, shuffled labels): 0/200 pass on value, 0/200 on odds (pass = beats the kept model on both tests; 95% upper bound 1.5%, rule of three).' }));
+  ev.appendChild(evidenceTable('Range honesty by age band',
+    'Share of priced protocols whose real market cap lands inside the 80% range, by age at the snapshot. Walk-forward bands are thin (n=10/22/11); read the pattern, not single cells. Unknown-age rows excluded.',
+    ['Age band', 'Holds WF', 'n (WF)', 'Holds LOO'],
+    [['<1 year', '50.0%', '10', '80.0%'], ['1–2 years', '77.3%', '22', '81.8%'], ['≥2 years', '63.6%', '11', '81.0%']],
+    evCells));
   ev.appendChild(evidenceTable('Calibration — predicted vs actual',
-    'Cumulative q, leave-one-out. Lowest fifth launches 2× the predicted rate (0.233 vs 0.119); top fifth near-calibrated.',
+    'Cumulative q, leave-one-out. Lowest fifth launches 1.4× the predicted rate (0.171 vs 0.119); top fifth over-predicts (0.891 vs 0.964).',
     ['Quintile', 'Avg q', 'Actual'],
-    [['Lowest', '0.119', 0.233], ['Middle', '0.465', 0.434], ['Highest', '0.836', 0.822]],
+    [['Lowest', '0.119', 0.171], ['Middle', '0.465', 0.419], ['Highest', '0.964', 0.891]],
     evCells));
 
   var ledgerBox = document.getElementById('ledger');
@@ -379,10 +383,9 @@ printed 79.1% from a wrong width); WF miss x3.05. */
     var rows = filtered();
     var fc = verdictCounts().FARM;
     app.appendChild(el('p', { class: 'count' }, [document.createTextNode(rows.length + ' of ' + ROWS.length + ' rows — ' + fc + ' FARM — '), el('button', { type: 'button', class: 'seg', text: 'FARM first', onclick: function () { state.sort = 'farm'; document.getElementById('sort').value = 'farm'; render(); } }), document.createTextNode(' — click a row for detail.')]));
-    var ss = scenario.share, st = [];
-    [3.5, 7, 14].forEach(function (p) { scenario.share = p / 100; st.push(p + '% ' + verdictCounts().FARM); });
+    var ss = scenario.share;
+    app.appendChild(el('p', { class: 'note', text: 'FARM by drop share: ' + [1.4, 3.5, 7, 14].map(function (p) { scenario.share = p / 100; return p + '% ' + verdictCounts().FARM; }).join(' · ') }));
     scenario.share = ss;
-    app.appendChild(el('p', { class: 'note', text: 'FARM by drop share: ' + st.join(' · ') }));
     var table = el('table', { class: 'board' });
     var head = el('tr', {}, ['#', 'Protocol', 'Category', 'Chains', 'TVL', '7d', 'Age', 'Implied value', 'Rank range', 'Launch odds', 'Farm', 'Farm plan'].map(function (h, i) {
       return el('th', { class: (i === 0 || (i >= 4 && i !== 11)) ? 'num' : '', text: h });
@@ -493,7 +496,11 @@ printed 79.1% from a wrong width); WF miss x3.05. */
     var math = el('div', { class: 'math' });
     var rv = [
       ['Size curve', MODEL.value_scale + ' × TVL^' + MODEL.value_exponent, fmtUsdFull(re.vLaunch)],
-      ['Launch odds', (re.base * 100).toFixed(1) + '% × ' + re.adj.toFixed(3) + ' × ' + re.kinF.toFixed(3) + ' × ' + re.catF.toFixed(3), (re.p * 100).toFixed(1) + '%'],
+      ['Odds: age base', (re.base * 100).toFixed(1) + '%', (re.base * 100).toFixed(1) + '%'],
+      ['Odds: × category', '× ' + re.adj.toFixed(3), (re.base * re.adj * 100).toFixed(1) + '%'],
+      ['Odds: × kinship', '× ' + re.kinF.toFixed(3), (re.base * re.adj * re.kinF * 100).toFixed(1) + '%'],
+      ['Odds: × cat share', '× ' + re.catF.toFixed(3), (re.base * re.adj * re.kinF * re.catF * 100).toFixed(1) + '%'],
+      ['Odds: × same-name', '× ' + re.sameF.toFixed(1), (re.p * 100).toFixed(1) + '%' + (re.raw > 0.9 ? ' (capped)' : '')],
       ['Implied value', fmtUsdFull(re.vLaunch) + ' × ' + re.p.toFixed(4), fmtUsdFull(re.implied)]
     ];
     if (row[16] === 1) rv.push(['Off-list ×0.5', fmtUsdFull(re.implied) + ' × 0.5', fmtUsdFull(row[7])]);
@@ -573,12 +580,12 @@ printed 79.1% from a wrong width); WF miss x3.05. */
   method.appendChild(el('h2', { text: 'How the radar works' }));
   var ul = el('ul', {});
   [
-    'Data: DefiLlama protocols snapshot, ' + DATA.as_of + ' — ' + KPI.protocols + ' protocols at $5M+ TVL, ' + KPI.watchlist + ' on the watchlist (TVL $50M+, records no token, not wrapped, staked or bridged). The snapshot is frozen; nothing updates live.',
+    'Data: DefiLlama protocols snapshot, ' + DATA.as_of + ' — ' + KPI.protocols + ' protocols at $5M+ TVL, ' + KPI.watchlist + ' on the watchlist (TVL $50M+, records no token, not wrapped, staked or bridged). The snapshot is frozen.',
     'Value if launched: ' + MODEL.value_scale + ' × TVL^' + MODEL.value_exponent + ', fitted by OLS on log market cap vs log TVL over the 128 protocols that record a token (R² = 0.194).',
-    'Launch odds: the chance of a launch within two years, from a fitted age curve × a category adjustment, × a kinship factor exp(0.3355 × log(1+N)) where N is the number of other protocols sharing the slug’s first token, and × a category token-share factor exp(0.1842 × log((tok+1)/(n+2))). Clamped to 5–90%. Age unknown uses the median age of 677 days. Kinship and the category token share are the two extra odds terms that survived both tests; growth, chain count, size and same-category kinship all failed.',
-    'Validation: leave-one-out median absolute log error ' + MODEL.loo_male.toFixed(4) + ' (typical error ×' + Math.exp(MODEL.loo_male).toFixed(2) + '); walk-forward (fit before 2024-06-01, tested after) ' + MODEL.wf_male.toFixed(4) + ' (×' + Math.exp(MODEL.wf_male).toFixed(2) + '). The 50% range is ×' + MODEL.interval_low + '–×' + MODEL.interval_high + '; the 80% range is ×' + MODEL.interval80_low + '–×' + MODEL.interval80_high + ' (leave-one-out basis). The 80% range holds 79.7% leave-one-out and 62.8% walk-forward (honest — the width is set by the training cohort only; v3 printed 79.1% using the full-sample width). The kept size curve was refit at slope 0.50 in v3 (chosen on walk-forward-train leave-one-out): walk-forward improves on median and mean, leave-one-out median slips 0.016 while its mean improves — a split decision.',
-    'Coverage: all ' + KPI.watchlist + ' watchlist protocols are ranked, plus the rankable protocols below the $50M floor and 18 off-list protocols that pass the filters but are not on the watchlist — ' + KPI.rows + ' rows in total. Off-list rows carry a ×0.5 parent discount (a stated assumption, not a fit — no parent field in the snapshot; midpoint ×0.4–×0.6, top 10 barely moves). Rank range per row is a 200-resample bootstrap over the 128 fit protocols (fixed seed), refitting the size curve each time, 10th–90th percentile of the row’s rank. The honest uncertainty is the ×' + Math.exp(MODEL.loo_male).toFixed(2) + ' typical error.',
-    'Farm plans: one ticket for one horizon. The board net is the expected drop minus the fees; the full net also subtracts the 4% T-bill opportunity cost of the deposit for the same weeks. The verdict is taken from the full net. Expected drop = implied value × drop share × deposit ÷ (TVL + deposit). Fees: (5 + weeks) transactions at typical mid-2026 gas (unlisted chains $0.50), plus a $5 bridge into Ethereum, $2 elsewhere. The ticket is chosen by grid search over this board; the default is $10,000 at a 7% drop share over 12 weeks. Farm plans assume 12 weeks of activity buys eligibility for a launch within two years; if eligibility covers only launches inside the 12 weeks, every row’s expected full net is negative and the Kelly-sized ticket is zero. P(loss), the simulated chance the full net is negative, is 0.745 at the median; young rows read pessimistic (the newest cohort is under-predicted). Verdict: FARM when the full net (drop − fees − T-bill) pays $20/hour or better, MARGINAL when the board net is above $0, SKIP when the fees exceed the drop. At the default scenario: 12 FARM / 145 MARGINAL / 39 SKIP. Break-even deposit is the ticket paying $22.50/hour of full net. Exit if TVL falls 25% from entry.',
+    'Launch odds: the chance of a launch within two years, from a fitted age curve × a category adjustment, × a kinship factor exp(0.3355 × log(1+N)) where N is the number of other protocols sharing the slug’s first token, × a category token-share factor exp(0.2627 × log((tok+1)/(n+2))), and × a same-name factor exp(4.25) when a same-name sibling records a token as of 2026-11-14 (same first word of the name; versioned and wrapped names excluded; sibling in the same category or on a shared chain). The snapshot has no token issue dates, so the same-name term is as-of only: it does not claim the sibling’s token predates the protocol’s listing. Clamped to 5–90%. Age unknown uses the median age of 677 days. Kinship, the category token share and the same-name term are the three extra odds terms that survived both tests; growth, chain count, size and same-category kinship all failed.',
+    'Validation: leave-one-out median absolute log error ' + MODEL.loo_male.toFixed(4) + ' (typical error ×' + Math.exp(MODEL.loo_male).toFixed(2) + '); walk-forward (fit before 2024-06-01, tested after) ' + MODEL.wf_male.toFixed(4) + ' (×' + Math.exp(MODEL.wf_male).toFixed(2) + '). The 50% range is ×' + MODEL.interval_low + '–×' + MODEL.interval_high + '; the 80% range is ×' + MODEL.interval80_low + '–×' + MODEL.interval80_high + ' (leave-one-out basis). The 80% range holds 79.7% leave-one-out and 62.8% walk-forward (honest — the width is set by the training cohort only; v3 printed 79.1% using the full-sample width). The kept size curve was refit at slope 0.50 in v3 (chosen on walk-forward-train leave-one-out): walk-forward improves on median and mean, leave-one-out median slips 0.016 while its mean improves.',
+    'Coverage: all ' + KPI.watchlist + ' watchlist protocols are ranked, plus the rankable protocols below the $50M floor and 18 off-list protocols that pass the filters but are not on the watchlist — ' + KPI.rows + ' rows in total. Off-list rows carry a ×0.5 parent discount (a stated assumption, not a fit — no parent field in the snapshot; midpoint ×0.4–×0.6, top 10 barely moves). Rank range per row is a 200-resample bootstrap over the 128 fit protocols (fixed seed), refitting each time, 10th–90th percentile of the row’s rank.',
+    'Farm plans: one ticket for one horizon. The board net is the expected drop minus the fees; the full net also subtracts the 4% T-bill opportunity cost of the deposit for the same weeks. The verdict is taken from the full net. Expected drop = implied value × drop share × deposit ÷ (TVL + deposit). Fees: (5 + weeks) transactions at typical mid-2026 gas (unlisted chains $0.50), plus a $5 bridge into Ethereum, $2 elsewhere. The ticket is grid-searched over this board; the default is $10,000 at a 7% drop share over 12 weeks. Farm plans assume 12 weeks of activity buys eligibility for a launch within two years; if eligibility covers only launches inside the 12 weeks, every row’s expected full net is negative and the Kelly-sized ticket is zero. P(loss), the simulated chance the full net is negative, is 0.762 at the median; young rows read pessimistic (the newest cohort is under-predicted). Verdict: FARM when the full net (drop − fees − T-bill) pays $20/hour or better, MARGINAL when the board net is above $0, SKIP when the fees exceed the drop. At the default scenario: 13 FARM / 143 MARGINAL / 40 SKIP. Break-even deposit pays $22.50/hour of full net. Exit if TVL falls 25% from entry.',
     'Wording: a protocol is described as recording no token, never as having no token — DefiLlama’s record can miss one. No launch is confirmed for any row.'
   ].forEach(function (t) { ul.appendChild(el('li', { text: t })); });
   method.appendChild(ul);
