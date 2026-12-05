@@ -1,12 +1,11 @@
-// Radar-4 value model for token-radar-01.
+// Radar-5 value model for token-radar-01.
 //
 // Implements work/model_spec.json exactly: a power-law value-if-launched
 // fitted on the 128 token protocols with a market cap, times a two-year
 // launch probability fitted on age and category, times a kinship term for
 // protocols whose slug shares a first token with sibling protocols, times
-// a category token-share term (v3 C2: the one odds term that survived the
-// frozen keep rules -- LOO Brier 0.2064 -> 0.2054, WF 0.2495 -> 0.2285,
-// sign-hold 1.000 over 200 bootstrap resamples).
+// a category token-share term, times a same-name term (v8 #1: a protocol
+// whose same-name sibling already records a token launches more often).
 // Everything is derived from the snapshot itself; no protocol name is
 // special-cased. The 18 off-list rows are the rankable protocols above
 // the floor that the watchlist leaves out (identified by cross-checking
@@ -14,11 +13,24 @@
 // carries no parent field); they carry a stated x0.5 parent discount.
 //
 //   value_if_launched = 1570.073 * TVL^0.50
-//   p_launch = clamp(p2y(age) * adj[category] * exp(0.3355 * kinship) * exp(0.1842 * cat_share), 0.05, 0.90)
+//   p_launch = clamp(p2y(age) * adj[category] * exp(0.3355 * kinship) * exp(0.2627 * cat_share + 4.25 * same_name), 0.05, 0.90)
 //   kinship = log(1 + N), N = other snapshot protocols sharing the slug's first token
 //   cat_share = log((tok+1)/(n+2)), tok/n = token-having / total aged protocols in the category
+//   same_name = 1 iff at least one qualifying same-name sibling records a token
+//     as of the snapshot date 2026-11-14: sibling = same first word of `name`
+//     (lowercased), not a versioned/wrapped name, sharing the focal's category
+//     or at least one chain. The snapshot carries no token issue dates, so
+//     this is an as-of reading: it says the sibling records a token on
+//     2026-11-14, not that it did so when the focal protocol listed.
 //   p2y(a) = (F(a+730) - F(a)) / (1 - F(a)), F(a) = 0.85 * (1 - exp(-a/730))
 //   implied = max(1, round(value_if_launched * p_launch))  (off-list rows x0.5 after)
+//
+// v8 refit (frozen odds spec, seed 20261201): with the same-name term in,
+// cat_share refits to 0.2627 (was 0.1842) and delta to 4.25 (LOO Brier
+// minimizer on a 0.25 grid; the LOO curve is flat at 0.1887 for delta
+// 4.25-6.00, so delta is identified only up to "at least ~4.1").
+// Odds Brier LOO 0.2054 -> 0.1887, walk-forward 0.2285 -> 0.2081;
+// log-loss LOO 0.6206 -> 0.5843, walk-forward 0.6742 -> 0.6376.
 //
 // The scale 1570.073 is exp(a) of the log-log fit with the slope fixed
 // at 0.50 (a = 7.3589, n = 128; the OLS slope 0.5223 was refit at 0.50
@@ -62,7 +74,7 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'radar-4';
+export const MODEL_VERSION = 'radar-5';
 export const VALUE_SCALE = 1570.073;
 export const VALUE_EXPONENT = 0.5;
 export const MEDIAN_AGE_DAYS = 677;
@@ -73,7 +85,8 @@ export const INTERVAL80_HIGH = 11.5664;
 export const LOO_MALE = 1.2402;
 export const WF_MALE = 1.1147;
 export const KINSHIP_BETA = 0.3355;
-export const CAT_SHARE_BETA = 0.1842;
+export const CAT_SHARE_BETA = 0.2627;
+export const SAME_NAME_DELTA = 4.25;
 export const OFF_LIST_DISCOUNT = 0.5;
 export const LIVE_ROWS = 24;
 
@@ -83,8 +96,8 @@ export const EVIDENCE = {
   coverage_80_loo: 0.797,
   coverage_50_wf: 0.512,
   coverage_80_wf: 0.791,
-  brier_loo: 0.2054,
-  brier_wf: 0.2285,
+  brier_loo: 0.1887,
+  brier_wf: 0.2081,
   brier_base_loo: 0.2139,
   brier_base_wf: 0.2497,
 };
@@ -185,11 +198,48 @@ function p2y(a: number): number {
   return (launchCdf(a + 730) - launchCdf(a)) / (1 - launchCdf(a));
 }
 
-export function launchProbability(age: number | null, category: string | null, kinship: number, catShare: number): number {
+export function launchProbability(age: number | null, category: string | null, kinship: number, catShare: number, sameName: number): number {
   const base = age === null || age === undefined ? p2y(MEDIAN_AGE_DAYS) : p2y(age);
   const adj = category !== null && category !== undefined ? (CATEGORY_ADJ[category] ?? 1.0) : 1.0;
-  const p = base * adj * Math.exp(KINSHIP_BETA * kinship) * Math.exp(CAT_SHARE_BETA * catShare);
+  const p = base * adj * Math.exp(KINSHIP_BETA * kinship) * Math.exp(CAT_SHARE_BETA * catShare + SAME_NAME_DELTA * sameName);
   return p < 0.05 ? 0.05 : p > 0.9 ? 0.9 : p;
+}
+
+/**
+ * Same-name indicator per protocol (v8 #1): 1 iff at least one qualifying
+ * same-name sibling records a token as of the snapshot date. A sibling
+ * shares the first whitespace token of `name` (lowercased); a sibling
+ * never counts if its name carries a version token (V1..V12, incl. V2.1)
+ * or 'wrapped' -- those are same-entity variants, not siblings. A
+ * sibling counts only if it shares the focal protocol's category or at
+ * least one chain. Token status is read from the snapshot itself
+ * (mcap / gecko_id / symbol present); the snapshot carries no token
+ * issue dates, so this is strictly an as-of reading.
+ */
+const VERSION_TOKEN = /\bV\d+(\.\d+)?\b/;
+function isSameEntityName(name: string): boolean {
+  return VERSION_TOKEN.test(name) || name.toLowerCase().includes('wrapped');
+}
+export function sameNameMap(protocols: SnapshotProtocol[]): Map<string, number> {
+  const stem = (p: SnapshotProtocol): string => p.name.split(/\s+/)[0]!.toLowerCase();
+  const groups = new Map<string, SnapshotProtocol[]>();
+  for (const p of protocols) {
+    const s = stem(p);
+    const g = groups.get(s) ?? [];
+    g.push(p);
+    groups.set(s, g);
+  }
+  const out = new Map<string, number>();
+  for (const p of protocols) {
+    let hit = 0;
+    for (const q of groups.get(stem(p)) ?? []) {
+      if (q === p || isSameEntityName(q.name)) continue;
+      if (q.category !== p.category && !q.chains.some((c) => p.chains.includes(c))) continue;
+      if (!isPreToken(q)) { hit = 1; break; }
+    }
+    out.set(p.slug, hit);
+  }
+  return out;
 }
 
 /**
@@ -200,8 +250,9 @@ export function launchProbability(age: number | null, category: string | null, k
  * log share restores the unshrunk category signal that the clamp and the
  * pseudo-count suppress. Categories with no dated protocol default to
  * log(0.5). v3 C2: beta +0.1842, the only odds term that survived the
- * frozen keep rules (LOO Brier 0.2064 -> 0.2054, WF 0.2495 -> 0.2285,
- * 200-resample sign-hold 1.000).
+ * frozen keep rules then (LOO Brier 0.2064 -> 0.2054, WF 0.2495 -> 0.2285,
+ * 200-resample sign-hold 1.000); v8 refits it to +0.2627 alongside the
+ * same-name term (see the header).
  */
 export function catShareMap(protocols: SnapshotProtocol[]): Map<string, number> {
   const stats = new Map<string, { tok: number; n: number }>();
@@ -261,14 +312,14 @@ export function valueIfLaunched(tvl: number): number {
   return Math.max(1, Math.round(VALUE_SCALE * Math.pow(tvl, VALUE_EXPONENT)));
 }
 
-export function impliedValue(p: SnapshotProtocol, asOf: string, kinship: number, catShare: number): {
+export function impliedValue(p: SnapshotProtocol, asOf: string, kinship: number, catShare: number, sameName: number): {
   implied: number;
   valueIfLaunched: number;
   launchProbability: number;
   age: number | null;
 } {
   const age = ageDays(asOf, p.listed_at);
-  const prob = launchProbability(age, p.category, kinship, catShare);
+  const prob = launchProbability(age, p.category, kinship, catShare, sameName);
   const vLaunch = valueIfLaunched(p.tvl_usd);
   const implied = Math.max(1, Math.round(vLaunch * prob));
   return { implied, valueIfLaunched: vLaunch, launchProbability: prob, age };
@@ -319,6 +370,7 @@ export interface BoardRow {
   farm_break_even_deposit_usd: number | null;
   farm_verdict: 'FARM' | 'MARGINAL' | 'SKIP';
   cat_share: number;
+  same_name: number;
 }
 
 export interface LiveRow {
@@ -433,6 +485,7 @@ export function buildBoard(snapshot: Snapshot): BoardRow[] {
   const floor = snapshot.floor_usd;
   const kinship = kinshipMap(snapshot.protocols);
   const catShare = catShareMap(snapshot.protocols);
+  const sameName = sameNameMap(snapshot.protocols);
   const siblings = kinshipSiblingsMap(snapshot.protocols);
   const agedByCategory = new Map<string, number>();
   for (const p of snapshot.protocols) {
@@ -444,7 +497,7 @@ export function buildBoard(snapshot: Snapshot): BoardRow[] {
     (p) => isRankable(p) && (watch.has(p.slug) || p.tvl_usd < floor || OFF_LIST.has(p.slug)),
   );
   const scored = picked.map((p) => {
-    const v = impliedValue(p, snapshot.as_of, kinship.get(p.slug) ?? 0, catShare.get(p.slug) ?? Math.log(0.5));
+    const v = impliedValue(p, snapshot.as_of, kinship.get(p.slug) ?? 0, catShare.get(p.slug) ?? Math.log(0.5), sameName.get(p.slug) ?? 0);
     const offList = OFF_LIST.has(p.slug);
     const implied = offList ? Math.max(1, Math.round(v.implied * OFF_LIST_DISCOUNT)) : v.implied;
     const aged = p.category === null ? 0 : (agedByCategory.get(p.category) ?? 0);
@@ -530,6 +583,7 @@ export function buildBoard(snapshot: Snapshot): BoardRow[] {
       farm_break_even_deposit_usd: plan.breakEvenDeposit === null ? null : Math.round(plan.breakEvenDeposit * 100) / 100,
       farm_verdict: plan.verdict,
       cat_share: catShare.get(s.p.slug) ?? Math.log(0.5),
+      same_name: sameName.get(s.p.slug) ?? 0,
     };
   });
 }
@@ -619,6 +673,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     r.farm_net_per_hour_usd,
     r.kinship_siblings,
     r.cat_share,
+    r.same_name,
   ]);
   const liveRowsCompact: unknown[][] = live.map((l) => [l.slug, l.name, l.category, l.tvl_usd, l.mcap_usd, l.multiple]);
   // Every priced protocol, for the scatter plot and the nearest-peers
@@ -743,7 +798,7 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
  */
 export function dataScript(radar: RadarData): string {
   return (
-    '// RADAR rows: [slug, name, category, chains, tvl, change7d, ageDays, implied, low, high, pLaunch, confidence, watchlist, valueIfLaunched, rankLo, rankHi, offList, farmVerdict, farmNetPerHour, kinshipSiblings, catShare]\n' +
+    '// RADAR rows: [slug, name, category, chains, tvl, change7d, ageDays, implied, low, high, pLaunch, confidence, watchlist, valueIfLaunched, rankLo, rankHi, offList, farmVerdict, farmNetPerHour, kinshipSiblings, catShare, sameName]\n' +
     '// RADAR live: [slug, name, category, tvl, mcap, multiple]\n' +
     '// RADAR priced: [slug, name, category, tvl, mcap, multiple] (all 128 priced protocols, mcap desc)\n' +
     `window.RADAR = ${JSON.stringify(radar)};\n`
